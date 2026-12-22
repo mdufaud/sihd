@@ -60,6 +60,8 @@ The static arm32 build needs Arm's `arm-none-linux-gnueabihf` toolchain: it ship
 
 No distribution packages a musl C++ cross compiler, and musl.cc stops at gcc 11, which has no `std::expected`.
 
+The shared musl build runs from the build tree with the `libstdc++.so.6` and `libgcc_s.so.1` of this toolchain. Neither goes into a package: the target installs its own, `apk add libstdc++` on Alpine, from a gcc at least as recent.
+
 The musl builds, shared and static, also need the musl loader `/lib/ld-musl-x86_64.so.1` on the host: the meson ports of `make dep` run a test program through it, and so do the shared test binaries. Without it `make dep` stops on `Could not invoke sanity check executable`. Install the `musl` package: `sudo pacman -S musl` or `sudo apt install musl`.
 
 ## Running the tests of a foreign target
