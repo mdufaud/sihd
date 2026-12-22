@@ -42,6 +42,7 @@ ErrorCode errno_to_error_code(int errno_value)
 #endif
             return ErrorCode::would_block;
         case EINPROGRESS:
+        case EBUSY:
             return ErrorCode::would_block;
         case EINTR:
             return ErrorCode::interrupted;

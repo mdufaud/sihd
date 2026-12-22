@@ -41,6 +41,7 @@ TEST(TestError, test_error_errno_classification)
     EXPECT_EQ(error_errno(EACCES), permission_denied);
     EXPECT_EQ(error_errno(EINVAL), invalid_argument);
     EXPECT_EQ(error_errno(EAGAIN), would_block);
+    EXPECT_EQ(error_errno(EBUSY), would_block);
     EXPECT_EQ(error_errno(EINTR), interrupted);
     EXPECT_EQ(error_errno(ENOMEM), out_of_memory);
     EXPECT_EQ(error_errno(EEXIST), already_exists);
