@@ -40,9 +40,6 @@ mqd_t mq_handle(intptr_t mq)
     return static_cast<mqd_t>(mq);
 }
 
-// a deadline in the past returns at once: try_* never toggle O_NONBLOCK on the shared descriptor
-constexpr timespec expired_deadline = {};
-
 } // namespace
 
 Result<void> MessageQueue::create(const std::string & name, size_t max_messages, size_t max_message_size, mode_t mode)
@@ -133,6 +130,8 @@ Result<void> MessageQueue::try_send(ArrByteView data, unsigned priority)
     if (_mq == -1)
         return std::unexpected(Error(not_initialized, "message queue is not open"));
 
+    // in the past, so it returns at once without toggling O_NONBLOCK; not const: qemu-user writes it back
+    timespec expired_deadline = {};
     while (mq_timedsend(mq_handle(_mq),
                         reinterpret_cast<const char *>(data.data()),
                         data.byte_size(),
@@ -201,6 +200,8 @@ std::optional<std::string> MessageQueue::try_receive(unsigned *priority)
     std::vector<char> buffer(_msg_size);
     unsigned prio = 0;
     ssize_t size;
+    // not const: qemu-user writes it back
+    timespec expired_deadline = {};
     while ((size = mq_timedreceive(mq_handle(_mq), buffer.data(), buffer.size(), &prio, &expired_deadline)) == -1)
     {
         if (errno != EINTR)
