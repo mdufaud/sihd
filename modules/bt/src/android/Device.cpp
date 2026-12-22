@@ -7,6 +7,7 @@
 #include <sihd/bt/Device.hpp>
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/Waitable.hpp>
+#include <sihd/util/str.hpp>
 #include <sihd/util/time.hpp>
 
 #include "../att.hpp"
@@ -253,18 +254,20 @@ Result<DeviceInfo> Device::info() const
     SIHD_UNEXPECTED_RETURN(read);
     const std::vector<std::string> values = java::strings(env.get(), fields);
     env->DeleteLocalRef(fields);
+    if (values.size() < 5)
+        return std::unexpected(Error(io_error, "bluetooth device {}: {} fields", _address, values.size()));
 
     // name, address type, bonded, connected, class of device, then the uuids
     DeviceInfo info;
     info.address = _address;
     info.name = values.at(0);
-    const int address_type = std::stoi(values.at(1));
+    const int address_type = str::convert_from_string<int>(values.at(1)).value_or(-1);
     info.address_type = address_type == 0   ? AddressType::public_address
                         : address_type == 1 ? AddressType::random
                                             : AddressType::unspecified;
     info.paired = values.at(2) == "1";
     info.connected = values.at(3) == "1";
-    if (const int class_of_device = std::stoi(values.at(4)); class_of_device >= 0)
+    if (const int class_of_device = str::convert_from_string<int>(values.at(4)).value_or(-1); class_of_device >= 0)
         info.class_of_device = static_cast<uint32_t>(class_of_device);
     info.uuids.assign(values.begin() + 5, values.end());
     return info;

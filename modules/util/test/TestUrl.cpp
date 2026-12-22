@@ -279,4 +279,47 @@ TEST_F(TestUrl, test_to_string_userinfo)
     EXPECT_EQ(url.encode(), "ftp://user:pass@ftp.example.com/files");
 }
 
+TEST_F(TestUrl, test_parse_host_and_port_without_scheme)
+{
+    Url url("localhost:8080/path");
+
+    EXPECT_EQ(url.scheme, "");
+    EXPECT_EQ(url.host, "localhost");
+    EXPECT_EQ(url.port, 8080);
+    EXPECT_EQ(url.path, "/path");
+}
+
+TEST_F(TestUrl, test_host_and_port_without_scheme_keeps_its_text)
+{
+    for (const std::string text : {"localhost:8080", "example.com:443/a?b=c#d", "h:65535#f"})
+    {
+        SCOPED_TRACE(text);
+        const Url url(text);
+
+        EXPECT_EQ(url.scheme, "");
+        EXPECT_FALSE(url.has_authority);
+        EXPECT_EQ(url.encode(), text);
+    }
+}
+
+TEST_F(TestUrl, test_digits_after_the_colon_can_still_be_a_path)
+{
+    for (const std::string scheme : {"tel", "TEL", "sms", "data", "urn"})
+    {
+        SCOPED_TRACE(scheme);
+        const Url url(scheme + ":123");
+
+        EXPECT_EQ(url.scheme, scheme);
+        EXPECT_EQ(url.path, "123");
+    }
+    for (const std::string rest : {"0", "65536", "80abc", ""})
+    {
+        SCOPED_TRACE(rest);
+        const Url url("name:" + rest);
+
+        EXPECT_EQ(url.scheme, "name");
+        EXPECT_EQ(url.path, rest);
+    }
+}
+
 } // namespace test

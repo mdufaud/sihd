@@ -117,6 +117,9 @@ dbus::ObjectServer::Interface profile_interface(Accepted & accepted)
                         SIHD_UNEXPECTED_RETURN(fd);
                         auto owned = sys::os::dup(fd->fd());
                         SIHD_UNEXPECTED_RETURN(owned);
+                        // bluez hands over a non-blocking socket, receive and send_all are blocking
+                        auto blocking = sys::os::set_nonblocking(*owned, false);
+                        SIHD_UNEXPECTED_RETURN(blocking);
                         accepted.emplace_back(net::Socket(*owned, AF_BLUETOOTH, SOCK_STREAM, btproto_rfcomm),
                                               device_address(*device));
                         return call.reply();

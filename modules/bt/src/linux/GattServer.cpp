@@ -42,6 +42,21 @@ uint16_t offset_of(dbus::Iter & options)
     return offset;
 }
 
+std::vector<std::string> gatt_flags(const LocalCharacteristic & characteristic)
+{
+    std::vector<std::string> flags = bluez::flags_of(characteristic.properties);
+    if (characteristic.security == LocalCharacteristic::Security::none)
+        return flags;
+    const std::string_view prefix = characteristic.security == LocalCharacteristic::Security::encrypted
+                                        ? "encrypt-"
+                                        : "encrypt-authenticated-";
+    if ((characteristic.properties & GattCharacteristic::read) != 0)
+        flags.emplace_back(fmt::format("{}read", prefix));
+    if ((characteristic.properties & (GattCharacteristic::write | GattCharacteristic::write_without_response)) != 0)
+        flags.emplace_back(fmt::format("{}write", prefix));
+    return flags;
+}
+
 struct Published
 {
         std::string path;
@@ -65,7 +80,6 @@ struct GattServer::Impl
 
         dbus::ObjectServer::Interface characteristic_interface(size_t index, const std::string & service_path)
         {
-            const uint8_t properties = locals[index].characteristic.properties;
             return dbus::ObjectServer::Interface {
                 .name = std::string(bluez::gatt_characteristic_interface),
                 .methods =
@@ -103,7 +117,7 @@ struct GattServer::Impl
                             "UUID",
                             [this, index] { return locals[index].characteristic.uuid; }),
                         dbus::ObjectServer::Property::constant("Service", dbus::ObjectPath(service_path)),
-                        dbus::ObjectServer::Property::constant("Flags", bluez::flags_of(properties)),
+                        dbus::ObjectServer::Property::constant("Flags", gatt_flags(locals[index].characteristic)),
                         dbus::ObjectServer::Property {
                             .name = "Value",
                             .signature = "ay",
@@ -153,6 +167,14 @@ struct GattServer::Impl
             dbus::Iter arguments(call.message());
             auto value = arguments.get_array<uint8_t>();
             SIHD_UNEXPECTED_RETURN(value);
+            arguments.next();
+            // a fragment is not the value
+            if (offset_of(arguments) != 0)
+            {
+                auto refused = call.message().error_return("org.bluez.Error.InvalidOffset", "partial write");
+                SIHD_UNEXPECTED_RETURN(refused);
+                return call.send(*refused);
+            }
             const LocalCharacteristic & characteristic = locals[index].characteristic;
             if (characteristic.on_write && !characteristic.on_write(*value))
             {

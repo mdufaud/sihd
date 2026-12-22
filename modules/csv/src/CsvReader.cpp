@@ -46,6 +46,7 @@ CsvReader::CsvReader()
 
     _line_reader.set_read_buffsize(4096);
     _line_reader.set_delimiter_in_line(true);
+    _line_reader.set_max_line_buffsize(_max_record_size);
 }
 
 CsvReader::CsvReader(const std::string & path): CsvReader()
@@ -82,6 +83,12 @@ void CsvReader::set_timestamp_col(int n)
 void CsvReader::set_timestamp_format(std::string format)
 {
     _timestamp_fmt = std::move(format);
+}
+
+void CsvReader::set_max_record_size(size_t size)
+{
+    _max_record_size = size;
+    _line_reader.set_max_line_buffsize(size);
 }
 
 Result<void> CsvReader::open(const std::string & path)
@@ -133,6 +140,11 @@ Result<bool> CsvReader::read_next()
         if (is_commentary || is_unnecessary_spaces)
             continue;
 
+        if (_max_record_size > 0 && _line.size() + view.size() > _max_record_size)
+        {
+            this->_reset_line();
+            return std::unexpected(Error(overflow, "record exceeds the limit of {} bytes", _max_record_size));
+        }
         _line.append(view.data(), view.size());
 
         const bool odd_quotes = count_unescaped_quotes(view) % 2;
@@ -141,8 +153,12 @@ Result<bool> CsvReader::read_next()
         if (quotes_are_even)
         {
             // the last line of a file may end without its line feed
-            if (!_line.empty() && _line.back() == '\n')
-                _line.resize(_line.size() - 1);
+            if (_line.ends_with('\n'))
+            {
+                _line.pop_back();
+                if (_line.ends_with('\r'))
+                    _line.pop_back();
+            }
             _has_data = true;
             return true;
         }

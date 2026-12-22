@@ -407,13 +407,23 @@ void answer_pairing(const PairingHandler & handler,
                             .kind = PairingRequest::Kind::confirm,
                             .passkey = 0,
                             .pin = winrt::to_utf8(pin.Get())};
-    std::from_chars(request.pin.data(), request.pin.data() + request.pin.size(), request.passkey);
+    const char *pin_end = request.pin.data() + request.pin.size();
+    const auto [parsed_end, parse_error] = std::from_chars(request.pin.data(), pin_end, request.passkey);
+    const bool numeric = parse_error == std::errc {} && parsed_end == pin_end;
+    if (!numeric)
+        request.passkey = 0;
     if (kind == enumeration::DevicePairingKinds_ConfirmPinMatch)
         request.kind = PairingRequest::Kind::confirm_passkey;
     else if (kind == enumeration::DevicePairingKinds_DisplayPin)
         request.kind = le ? PairingRequest::Kind::display_passkey : PairingRequest::Kind::display_pin;
     else if (kind == enumeration::DevicePairingKinds_ProvidePin)
         request.kind = le ? PairingRequest::Kind::enter_passkey : PairingRequest::Kind::enter_pin;
+
+    // the pairing is refused: there is no code to show the user
+    if (!numeric
+        && (request.kind == PairingRequest::Kind::confirm_passkey
+            || request.kind == PairingRequest::Kind::display_passkey))
+        return;
 
     const PairingAnswer answer = handler(request);
     if (!answer.accept && kind != enumeration::DevicePairingKinds_DisplayPin)

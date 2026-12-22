@@ -412,6 +412,76 @@ TEST_F(TestCsv, test_csv_unterminated_quote_at_end_of_file)
     EXPECT_EQ(unterminated.error().code, ErrorCode::invalid_argument);
 }
 
+TEST_F(TestCsv, test_csv_record_without_a_size_bound_is_refused)
+{
+    TmpDir tmp_dir;
+    const std::string path = fs::combine(tmp_dir.path(), "huge_record.csv");
+    const std::string line = std::string(1023, 'x') + "\n";
+    std::string content = "a,\"";
+    for (size_t kib = 0; kib < 64 * 1024; ++kib)
+        content += line;
+    content += "\"\n";
+    ASSERT_TRUE(fs::write(path, content).has_value());
+    CsvReader reader;
+    ASSERT_TRUE(reader.open(path));
+
+    const auto record = reader.read_next();
+
+    EXPECT_FALSE(record.has_value());
+}
+
+TEST_F(TestCsv, test_csv_crlf_line_ends_are_not_part_of_the_last_column)
+{
+    TmpDir tmp_dir;
+    const std::string path = fs::combine(tmp_dir.path(), "crlf.csv");
+    const std::string content = "a,b\r\nc,d\r\n";
+    ASSERT_TRUE(fs::write_binary(path, {content.data(), content.size()}).has_value());
+
+    const auto csv_data = utils::read_csv(path, false);
+
+    ASSERT_TRUE(csv_data);
+    EXPECT_EQ(*csv_data, (utils::CsvData {{"a", "b"}, {"c", "d"}}));
+}
+
+TEST_F(TestCsv, test_csv_record_size_bound_setter)
+{
+    TmpDir tmp_dir;
+    const std::string path = fs::combine(tmp_dir.path(), "bounded.csv");
+    ASSERT_TRUE(fs::write(path, "abcdefgh,i\nj,k\n").has_value());
+    CsvReader reader;
+    reader.set_max_record_size(8);
+    ASSERT_TRUE(reader.open(path));
+
+    const auto refused = reader.read_next();
+    const auto next = reader.read_next();
+    const std::vector<std::string> next_columns = reader.columns();
+    reader.set_max_record_size(0);
+    ASSERT_TRUE(reader.open(path));
+    const auto unbounded = reader.read_next();
+
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().code, ErrorCode::overflow);
+    EXPECT_TRUE(next.value_or(false));
+    EXPECT_EQ(next_columns, (std::vector<std::string> {"j", "k"}));
+    EXPECT_TRUE(unbounded.value_or(false));
+}
+
+TEST_F(TestCsv, test_csv_crlf_inside_a_quoted_field_is_kept)
+{
+    TmpDir tmp_dir;
+    const std::string path = fs::combine(tmp_dir.path(), "crlf_quoted.csv");
+    const std::string content = "a,\"x\r\ny\"\r\nb,c\r\n";
+    const utils::CsvData expected {{"a", "x\r\ny"}, {"b", "c"}};
+    ASSERT_TRUE(fs::write_binary(path, {content.data(), content.size()}).has_value());
+
+    const auto from_file = utils::read_csv(path, false);
+    const auto from_text = utils::csv_from_string(content, false);
+
+    ASSERT_TRUE(from_file);
+    EXPECT_EQ(*from_file, expected);
+    EXPECT_EQ(from_text, expected);
+}
+
 TEST_F(TestCsv, test_csv_writer_row_with_failed_column)
 {
     if constexpr (build::is_windows)

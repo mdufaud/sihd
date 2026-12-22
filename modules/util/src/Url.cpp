@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <array>
 #include <stdexcept>
 #include <utility>
 
@@ -18,6 +20,21 @@ bool is_unreserved(unsigned char c)
 
 constexpr std::string_view hex_chars = "0123456789ABCDEF";
 
+// schemes whose path may be digits only, never a host name
+constexpr std::array<std::string_view, 8> opaque_schemes =
+    {"data", "fax", "geo", "mailto", "news", "sms", "tel", "urn"};
+
+bool is_port_after_host(std::string_view host, std::string_view rest)
+{
+    if (std::ranges::any_of(opaque_schemes, [host](std::string_view scheme) { return str::iequals(host, scheme); }))
+        return false;
+    const std::string_view digits = rest.substr(0, rest.find_first_of("/?#"));
+    if (digits.empty() || digits.find_first_not_of("0123456789") != std::string_view::npos)
+        return false;
+    const auto port = str::convert_from_string<uint16_t>(digits);
+    return port.has_value() && *port != 0;
+}
+
 } // namespace
 
 Url::Url(std::string_view url)
@@ -32,7 +49,8 @@ Result<void> Url::decode(std::string_view url)
     Url decoded;
     std::string_view remainder = url;
 
-    // 1. Extract scheme: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"
+    // 1. Extract scheme: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":", unless it is "host:port"
+    bool host_port = false;
     auto colon = remainder.find(':');
     if (colon != std::string_view::npos && colon > 0)
     {
@@ -44,18 +62,20 @@ Result<void> Url::decode(std::string_view url)
             valid = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '+'
                     || ch == '-' || ch == '.';
         }
-        if (valid)
+        host_port = valid && is_port_after_host(potential, remainder.substr(colon + 1));
+        if (valid && !host_port)
         {
             decoded.scheme = std::string(potential);
             remainder = remainder.substr(colon + 1);
         }
     }
 
-    // 2. Authority (optional) — "//" authority
-    if (remainder.size() >= 2 && remainder[0] == '/' && remainder[1] == '/')
+    // 2. Authority (optional) — "//" authority, or a bare "host:port"
+    if (host_port || remainder.starts_with("//"))
     {
-        decoded.has_authority = true;
-        remainder = remainder.substr(2);
+        decoded.has_authority = !host_port;
+        if (!host_port)
+            remainder.remove_prefix(2);
 
         auto auth_end = remainder.find_first_of("/?#");
         std::string_view authority = remainder.substr(0, auth_end);
@@ -183,9 +203,11 @@ std::string Url::encode() const
         result += scheme;
         result += ':';
     }
-    if (has_authority)
+    const bool host_port = !has_authority && scheme.empty() && !host.empty() && port != 0;
+    if (has_authority || host_port)
     {
-        result += "//";
+        if (has_authority)
+            result += "//";
         if (!userinfo.empty())
         {
             result += userinfo;

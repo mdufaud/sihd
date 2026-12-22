@@ -97,6 +97,7 @@ class Sniffer: public sihd::util::Named,
         std::unique_ptr<Impl> _impl_ptr;
 
         void _new_packet(const void *hdr, const void *bytes);
+        bool _check_open() const;
         void _log_if_error(int ret);
 
         bool _active;

@@ -112,6 +112,29 @@ TEST_F(TestMonitor, test_network_manager_events)
     EXPECT_EQ(reopened.error().message, "the monitor is already open");
 }
 
+TEST_F(TestMonitor, test_network_manager_ignores_a_forged_state)
+{
+    if (!can_forge_signal())
+        GTEST_SKIP() << "no busctl";
+    ASSERT_TRUE(_daemon.start({nm_service}));
+    serve_network_manager(_daemon, true);
+    _daemon.on(nm_wireless_interface, "RequestScan", [this](const dbus::Message & call) {
+        _daemon.emit_properties_changed(nm_device, nm_wireless_interface, {{"LastScan", uint32_t {1}}});
+        _daemon.reply(call, {});
+    });
+    _daemon.serve();
+    wifi::Monitor monitor(Duration(time::sec(1)));
+    ASSERT_TRUE(monitor.open("wlan-test").has_value());
+
+    // 100 -> 30: activated to disconnected
+    ASSERT_TRUE(forge_signal(shared_bus()->address(),
+                             {nm_device, nm_device_interface, "StateChanged", "uuu", "30", "100", "0"}));
+    ASSERT_TRUE(wifi::scan("wlan-test", fake_timeout).has_value());
+    ASSERT_TRUE(monitor.run());
+
+    EXPECT_EQ(described(monitor.events()), (std::vector<std::string> {"scan_done"}));
+}
+
 TEST_F(TestMonitor, test_iwd_events)
 {
     ASSERT_TRUE(_daemon.start({iwd_service}));

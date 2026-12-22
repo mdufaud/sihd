@@ -21,6 +21,9 @@ def write(value):
 
 
 working = bt.LocalCharacteristic()
+assert working.security == bt.LocalCharacteristic.Security.none
+working.security = bt.LocalCharacteristic.Security.authenticated
+assert working.security == bt.LocalCharacteristic.Security.authenticated
 working.on_read = read
 working.on_write = write
 

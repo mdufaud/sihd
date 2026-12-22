@@ -1,5 +1,7 @@
 #include <imgui.h>
 
+#include <stdexcept>
+
 #include <gtest/gtest.h>
 
 #include <sihd/imgui/ImguiRunner.hpp>
@@ -21,8 +23,11 @@ class FakeBackend: public IImguiBackend
         void poll() override {}
         void pre_render() override {}
         void post_render() override {}
-        void shutdown() override {}
-        void terminate() override {}
+        void shutdown() override { ++shutdown_calls; }
+        void terminate() override { ++terminate_calls; }
+
+        int shutdown_calls = 0;
+        int terminate_calls = 0;
 };
 
 class FakeRenderer: public IImguiRenderer
@@ -30,10 +35,12 @@ class FakeRenderer: public IImguiRenderer
     public:
         void new_frame() override {}
         void render(ImDrawData *) override {}
-        void shutdown() override {}
+        void shutdown() override { ++shutdown_calls; }
         void resize() override {}
         void set_clear_color(ImVec4 *) override {}
         ImVec4 *get_clear_color() override { return nullptr; }
+
+        int shutdown_calls = 0;
 };
 
 } // namespace
@@ -45,14 +52,19 @@ class TestImguiRunner: public ::testing::Test
 
         virtual ~TestImguiRunner() { LoggerManager::clear_loggers(); }
 
-        // the gui closes itself on its third frame
-        void run_until_the_gui_closes()
+        void setup_gui()
         {
             ASSERT_TRUE(_runner.init_imgui());
             ImGui::GetIO().BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
             ImGui::GetIO().DisplaySize = ImVec2(100.0f, 100.0f);
             _runner.set_backend(&_backend);
             _runner.set_renderer(&_renderer);
+        }
+
+        // the gui closes itself on its third frame
+        void run_until_the_gui_closes()
+        {
+            ASSERT_NO_FATAL_FAILURE(this->setup_gui());
             _runner.set_build_frame([this] { return ++_frames < 3; });
             ASSERT_TRUE(_runner.run());
         }
@@ -77,6 +89,29 @@ TEST_F(TestImguiRunner, test_runner_refuses_to_run_again_without_imgui)
 
     EXPECT_FALSE(_runner.run());
     EXPECT_EQ(_frames, 3);
+}
+
+TEST_F(TestImguiRunner, test_runner_shuts_the_gui_down_when_a_frame_throws)
+{
+    ASSERT_NO_FATAL_FAILURE(this->setup_gui());
+    _runner.set_build_frame([]() -> bool { throw std::runtime_error("frame failed"); });
+
+    try
+    {
+        (void)_runner.run();
+    }
+    catch (const std::runtime_error &)
+    {
+    }
+    const bool context_left = ImGui::GetCurrentContext() != nullptr;
+    if (context_left)
+        ImGui::DestroyContext();
+
+    EXPECT_EQ(_renderer.shutdown_calls, 1);
+    EXPECT_EQ(_backend.shutdown_calls, 1);
+    EXPECT_EQ(_backend.terminate_calls, 1);
+    EXPECT_FALSE(context_left);
+    EXPECT_FALSE(_runner.is_running());
 }
 
 } // namespace test

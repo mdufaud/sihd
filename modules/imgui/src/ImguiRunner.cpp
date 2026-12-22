@@ -1,5 +1,6 @@
 #include <sihd/imgui/ImguiRunner.hpp>
 #include <sihd/sys/platform.hpp>
+#include <sihd/util/Defer.hpp>
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/NamedFactory.hpp>
 
@@ -72,9 +73,11 @@ bool ImguiRunner::run()
     }
     else
     {
+        const Defer done([this] {
+            std::lock_guard guard(_mutex);
+            _running = false;
+        });
         this->_loop();
-        std::lock_guard guard(_mutex);
-        _running = false;
     }
     return true;
 }
@@ -137,8 +140,17 @@ void ImguiRunner::_loop_once()
 void ImguiRunner::_loop()
 {
     _gui_running = true;
-    while (_running && _gui_running)
-        this->_loop_once();
+    try
+    {
+        while (_running && _gui_running)
+            this->_loop_once();
+    }
+    catch (...)
+    {
+        // the terminal or the window is given back before the exception goes on
+        this->_shutdown();
+        throw;
+    }
     this->_shutdown();
 }
 

@@ -40,6 +40,10 @@ CsvData csv_from_string(std::string_view content, bool remove_header, int delimi
             continue;
         }
 
+        // the carriage return of a CRLF line end
+        if (line.ends_with('\r'))
+            line.remove_suffix(1);
+
         if (line.empty() || line[0] == comment_char)
             continue;
 

@@ -29,6 +29,7 @@ struct Url
         static std::string str_decode(std::string_view str);
 
         // "scheme" before the first ':' (http, https, ftp, mailto...). May be empty.
+        // "name:8080" is a host and a port, not a scheme, except for tel, sms, data and the like
         std::string scheme;
         // "userinfo" between "//" and '@' (user, user:pass). May be empty.
         std::string userinfo;

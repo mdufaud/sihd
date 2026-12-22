@@ -20,6 +20,14 @@ namespace sihd::bt
 
 struct LocalCharacteristic
 {
+        // what the link must be for a remote read or write: authenticated asks a pairing with MITM protection
+        enum class Security
+        {
+            none,
+            encrypted,
+            authenticated,
+        };
+
         std::string uuid;
         // GattCharacteristic::Property bits
         uint8_t properties = 0;
@@ -27,6 +35,8 @@ struct LocalCharacteristic
         std::function<std::vector<uint8_t>()> on_read;
         // false answers the remote device that the write is not permitted
         std::function<bool(const std::vector<uint8_t> &)> on_write;
+        // reads and writes only: notifications and indications ask nothing
+        Security security = Security::none;
 };
 
 struct LocalService

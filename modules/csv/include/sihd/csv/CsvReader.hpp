@@ -22,6 +22,8 @@ class CsvReader: public sihd::util::IReaderTimestamp
         sihd::util::Result<void> set_commentary(int c);
         void set_timestamp_col(int n);
         void set_timestamp_format(std::string format);
+        // bytes of one record, its quoted line feeds included: 0 removes the bound
+        void set_max_record_size(size_t size);
 
         sihd::util::Result<void> open(const std::string & path);
         bool is_open() const;
@@ -43,6 +45,8 @@ class CsvReader: public sihd::util::IReaderTimestamp
 
         int _timestamp_col = -1;
         std::string _timestamp_fmt;
+
+        size_t _max_record_size = 16 * 1024 * 1024;
 
         bool _has_data;
 

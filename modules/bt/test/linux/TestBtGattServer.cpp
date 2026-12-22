@@ -120,6 +120,31 @@ class TestBtGattServer: public ::testing::Test
             return called ? "written" : called.error().message;
         }
 
+        // from the RegisterApplication handler: the published tree, as bluez reads it
+        void read_application(std::map<std::string, std::map<std::string, ReadProperties>> & objects)
+        {
+            dbus::Message request;
+            auto built = request.method_call(_application_sender,
+                                             application_path,
+                                             object_manager_interface,
+                                             "GetManagedObjects");
+            ASSERT_TRUE(built.has_value()) << built.error().message;
+            auto reply = request.call(_daemon.connection(), fake_timeout);
+            ASSERT_TRUE(reply.has_value()) << reply.error().message;
+            auto managed = dbus::Iter(*reply).entries<std::string>();
+            ASSERT_TRUE(managed.has_value()) << managed.error().message;
+            for (auto & [path, interfaces] : *managed)
+            {
+                auto by_interface = interfaces.entries<std::string>();
+                ASSERT_TRUE(by_interface.has_value()) << by_interface.error().message;
+                for (auto & [interface, properties] : *by_interface)
+                {
+                    auto read = read_properties(properties, objects[path][interface]);
+                    ASSERT_TRUE(read.has_value()) << read.error().message;
+                }
+            }
+        }
+
         FakeDaemon _daemon;
         std::function<void()> _on_register;
         std::string _application_sender;
@@ -133,26 +158,7 @@ TEST_F(TestBtGattServer, test_publishes_application)
 {
     std::map<std::string, std::map<std::string, ReadProperties>> objects;
     _on_register = [this, &objects] {
-        dbus::Message request;
-        auto built = request.method_call(_application_sender,
-                                         application_path,
-                                         object_manager_interface,
-                                         "GetManagedObjects");
-        ASSERT_TRUE(built.has_value()) << built.error().message;
-        auto reply = request.call(_daemon.connection(), fake_timeout);
-        ASSERT_TRUE(reply.has_value()) << reply.error().message;
-        auto managed = dbus::Iter(*reply).entries<std::string>();
-        ASSERT_TRUE(managed.has_value()) << managed.error().message;
-        for (auto & [path, interfaces] : *managed)
-        {
-            auto by_interface = interfaces.entries<std::string>();
-            ASSERT_TRUE(by_interface.has_value()) << by_interface.error().message;
-            for (auto & [interface, properties] : *by_interface)
-            {
-                auto read = read_properties(properties, objects[path][interface]);
-                ASSERT_TRUE(read.has_value()) << read.error().message;
-            }
-        }
+        this->read_application(objects);
     };
     _daemon.serve();
 
@@ -174,6 +180,45 @@ TEST_F(TestBtGattServer, test_publishes_application)
     EXPECT_EQ(objects[single_byte_path][gatt_characteristic_interface].arrays.at("Flags"),
               std::vector<std::string> {"write"});
     EXPECT_TRUE(_daemon.called(gatt_manager_interface, "UnregisterApplication"));
+}
+
+TEST_F(TestBtGattServer, test_security_level_flags)
+{
+    using Security = LocalCharacteristic::Security;
+    constexpr uint8_t read_write = GattCharacteristic::read | GattCharacteristic::write;
+    ASSERT_TRUE(_server.add_service(LocalService {
+        .uuid = "12345678-1234-5678-1234-56789abcdef8",
+        .primary = true,
+        .characteristics =
+            {
+                LocalCharacteristic {.uuid = "12345678-1234-5678-1234-56789abcdef9",
+                                     .properties = read_write,
+                                     .on_read = {},
+                                     .on_write = {},
+                                     .security = Security::encrypted},
+                LocalCharacteristic {
+                    .uuid = "12345678-1234-5678-1234-56789abcdefa",
+                    .properties = GattCharacteristic::write_without_response | GattCharacteristic::notify,
+                    .on_read = {},
+                    .on_write = {},
+                    .security = Security::authenticated},
+            },
+    }));
+    std::map<std::string, std::map<std::string, ReadProperties>> objects;
+    _on_register = [this, &objects] {
+        this->read_application(objects);
+    };
+    _daemon.serve();
+
+    ASSERT_NO_FATAL_FAILURE(this->start());
+    this->stop();
+    _daemon.stop();
+
+    const std::string service_path = "/org/sihd/bt/application/service1";
+    EXPECT_EQ(objects[service_path + "/char0"][gatt_characteristic_interface].arrays.at("Flags"),
+              (std::vector<std::string> {"read", "write", "encrypt-read", "encrypt-write"}));
+    EXPECT_EQ(objects[service_path + "/char1"][gatt_characteristic_interface].arrays.at("Flags"),
+              (std::vector<std::string> {"write-without-response", "notify", "encrypt-authenticated-write"}));
 }
 
 TEST_F(TestBtGattServer, test_remote_reads_and_writes)
@@ -203,6 +248,28 @@ TEST_F(TestBtGattServer, test_remote_reads_and_writes)
                   "org.bluez.Error.NotPermitted: write refused",
                   "written",
               }));
+}
+
+TEST_F(TestBtGattServer, test_write_at_an_offset_is_refused)
+{
+    std::vector<std::string> answers;
+    _on_register = [this, &answers] {
+        answers.push_back(this->remote_write(echo_path, "ab"));
+        auto called = this->call_application(echo_path,
+                                             "WriteValue",
+                                             {bytes("cd"), dbus::Dict {{"offset", uint16_t {2}}}});
+        answers.push_back(called ? "written" : called.error().message);
+        answers.push_back(this->remote_read(echo_path, 0));
+    };
+    _daemon.serve();
+
+    ASSERT_NO_FATAL_FAILURE(this->start());
+    this->stop();
+
+    ASSERT_EQ(answers.size(), 3u);
+    EXPECT_EQ(answers[0], "written");
+    EXPECT_TRUE(answers[1].starts_with("org.bluez.Error.InvalidOffset")) << answers[1];
+    EXPECT_EQ(answers[2], "ab");
 }
 
 TEST_F(TestBtGattServer, test_notify)

@@ -131,9 +131,14 @@ Result<bool> PcapReader::read_next()
     int ret = pcap_next_ex(_impl_ptr->pcap_ptr,
                            &_impl_ptr->pkt_hdr_ptr,
                            const_cast<const u_char **>(&_impl_ptr->pkt_data_ptr));
+    // without a packet the pointers are stale, libpcap may have freed the buffer
+    if (ret <= 0)
+    {
+        _impl_ptr->pkt_data_ptr = nullptr;
+        _impl_ptr->pkt_hdr_ptr = nullptr;
+    }
     if (ret == PCAP_ERROR)
         return std::unexpected(Error(io_error, "{}", this->error()));
-    // 0 is a live-capture timeout: no packet, the data pointers are stale
     return ret > 0;
 }
 

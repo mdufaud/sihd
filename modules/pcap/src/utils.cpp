@@ -17,6 +17,11 @@ namespace
 {
 std::once_flag _init_once;
 bool _is_init = false;
+
+std::string name_or_empty(const char *name)
+{
+    return name != nullptr ? name : "";
+}
 } // namespace
 
 std::string status_str(int code)
@@ -72,12 +77,12 @@ bool is_datalink(int dtl)
 
 std::string datalink_str(int dtl)
 {
-    return pcap_datalink_val_to_name(dtl);
+    return name_or_empty(pcap_datalink_val_to_name(dtl));
 }
 
 std::string datalink_desc(int dtl)
 {
-    return pcap_datalink_val_to_description(dtl);
+    return name_or_empty(pcap_datalink_val_to_description(dtl));
 }
 
 int datalink(ZStringView dtl)
@@ -92,12 +97,12 @@ bool is_timestamp_type(int ts)
 
 std::string timestamp_type_str(int ts)
 {
-    return pcap_tstamp_type_val_to_name(ts);
+    return name_or_empty(pcap_tstamp_type_val_to_name(ts));
 }
 
 std::string timestamp_type_desc(int ts)
 {
-    return pcap_tstamp_type_val_to_description(ts);
+    return name_or_empty(pcap_tstamp_type_val_to_description(ts));
 }
 
 int timestamp_type(ZStringView ts)

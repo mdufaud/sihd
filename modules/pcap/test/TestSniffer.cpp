@@ -70,6 +70,39 @@ TEST_F(TestSniffer, test_sniffer_not_open)
     EXPECT_FALSE(sniffer.start());
 }
 
+TEST_F(TestSniffer, test_sniffer_setters_refuse_before_open)
+{
+    EXPECT_EXIT(
+        {
+            Sniffer sniffer("sniffer");
+            const bool refused = !sniffer.set_promiscuous(true) && !sniffer.set_monitor(true)
+                                 && !sniffer.set_immediate(true) && !sniffer.set_snaplen(128)
+                                 && !sniffer.set_timeout(10) && !sniffer.set_buffer_size(4096)
+                                 && !sniffer.set_datalink(1) && !sniffer.set_filter("ip")
+                                 && !sniffer.stats().has_value();
+            std::_Exit(refused ? EXIT_SUCCESS : EXIT_FAILURE);
+        },
+        testing::ExitedWithCode(EXIT_SUCCESS),
+        "");
+}
+
+TEST_F(TestSniffer, test_sniffer_filter_refused_before_activation)
+{
+    if constexpr (build::is_windows)
+        GTEST_SKIP() << "no capture support on windows";
+    if (os::is_run_by_qemu())
+        GTEST_SKIP() << "qemu-user has no SIOCETHTOOL: pcap_create fails on ENOTTY";
+
+    EXPECT_EXIT(
+        {
+            Sniffer sniffer("sniffer");
+            const bool refused = sniffer.open("lo").has_value() && !sniffer.set_filter("not a filter");
+            std::_Exit(refused ? EXIT_SUCCESS : EXIT_FAILURE);
+        },
+        testing::ExitedWithCode(EXIT_SUCCESS),
+        "");
+}
+
 TEST_F(TestSniffer, test_sniffer_loopback_cannot_monitor)
 {
     if constexpr (build::is_windows)

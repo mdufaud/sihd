@@ -30,7 +30,7 @@ Addresses are upper case `AA:BB:CC:DD:EE:FF` strings, uuids 128 bits lower case 
 
 ### Device and GATT client
 
-- `Device`: a remote device, `Named`, `Configurable` (`address`, `adapter`) and observable. `start` connects and blocks until `stop` or a lost link, `set_address` refuses a malformed address. Observers run on the `start` thread: `last_event` is `Device::Event::connected`, `disconnected` or `notification`, `last_notification` the `GattNotification` (`handle`, `uuid`, `value`, `timestamp`).
+- `Device`: a remote device, `Named`, `Configurable` (`address`, `adapter`) and observable. `start` connects and blocks until `stop` or a lost link, `set_address` refuses a malformed address. Observers run on the `start` thread: `connected` comes once the services are resolved (on Linux at most 30 seconds after the link), so an observer may call `services`. `last_event` is `Device::Event::connected`, `disconnected` or `notification`, `last_notification` the `GattNotification` (`handle`, `uuid`, `value`, `timestamp`).
 - `info`: `DeviceInfo` (`address`, `address_type`, `name`, `paired`, `connected`, `trusted`, `appearance`, `class_of_device`, `uuids`), connected or not.
 - `services`: the GATT tree, `GattService` → `GattCharacteristic` (`properties` bits of `GattCharacteristic::Property`) → `GattDescriptor`, each with its attribute `handle`. It needs the device connected, and lists the handles the other calls accept: an attribute not listed by the last `services` is `not_found`.
 - `read_characteristic`, `write_characteristic` (`WriteType::with_response` or `without_response`), `read_descriptor`, `write_descriptor`, `subscribe` (notifications when the characteristic notifies, indications otherwise, `not_supported` when it does neither), `unsubscribe`, `mtu`.
@@ -51,7 +51,8 @@ Addresses are upper case `AA:BB:CC:DD:EE:FF` strings, uuids 128 bits lower case 
 
 ### GATT server
 
-- `GattServer`: `add_service(LocalService)` before `start`, then `start` publishes the services and blocks until `stop`. `LocalService`: `uuid`, `primary`, `characteristics`. `LocalCharacteristic`: `uuid`, `properties`, `on_read` (the value of a remote read; without it a read answers the last written or notified value), `on_write` (false answers that the write is not permitted). Both run on a backend thread.
+- `GattServer`: `add_service(LocalService)` before `start`, then `start` publishes the services and blocks until `stop`. `LocalService`: `uuid`, `primary`, `characteristics`. `LocalCharacteristic`: `uuid`, `properties`, `on_read` (the value of a remote read; without it a read answers the last written or notified value), `on_write` (false answers that the write is not permitted), `security`. Both callbacks run on a backend thread. A write at an offset other than 0 is refused with the ATT error invalid offset.
+- `LocalCharacteristic::security`: what the link must be for a remote read or write. `Security::none` (default), `encrypted`, `authenticated` (encrypted and paired with MITM protection). It maps to the `encrypt-*` and `encrypt-authenticated-*` flags of BlueZ, the protection levels of WinRT and the `PERMISSION_*_ENCRYPTED(_MITM)` of Android. It covers reads and writes only: notifications and indications ask nothing.
 - `notify(service_uuid, characteristic_uuid, value)`: sends the value to the subscribed devices, `closed` before `start`, `invalid_argument` for a characteristic that neither notifies nor indicates.
 
 ### Advertising

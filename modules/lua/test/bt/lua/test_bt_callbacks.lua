@@ -4,6 +4,9 @@ backend_reads = {}
 backend_writes = {}
 
 working = bt.LocalCharacteristic()
+assert(working.security == bt.LocalCharacteristic.Security.none)
+working.security = bt.LocalCharacteristic.Security.authenticated
+assert(working.security == bt.LocalCharacteristic.Security.authenticated)
 working:set_on_read(function()
     backend_reads[#backend_reads + 1] = 1
     return "\1\2\3"

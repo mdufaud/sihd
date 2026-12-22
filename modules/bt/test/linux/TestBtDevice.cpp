@@ -9,7 +9,9 @@
 #include <sihd/bt/Device.hpp>
 #include <sihd/util/Handler.hpp>
 #include <sihd/util/Logger.hpp>
+#include <sihd/util/Stopwatch.hpp>
 #include <sihd/util/Synchronizer.hpp>
+#include <sihd/util/Waitable.hpp>
 #include <sihd/util/time.hpp>
 
 #include "fake_bluez.hpp"
@@ -18,6 +20,32 @@ namespace test
 {
 using namespace sihd::bt;
 using namespace sihd::util;
+
+class EarlyStopDevice: public Device
+{
+    public:
+        EarlyStopDevice(const std::string & name): Device(name) { _stop_reached.init_sync(2); }
+
+        std::jthread stopper;
+
+    protected:
+        bool on_start() override
+        {
+            stopper = std::jthread([this] { this->stop(); });
+            _stop_reached.sync(Duration(time::sec(5)));
+            return Device::on_start();
+        }
+
+        bool on_stop() override
+        {
+            const bool stopped = Device::on_stop();
+            _stop_reached.sync(Duration(time::sec(5)));
+            return stopped;
+        }
+
+    private:
+        Synchronizer _stop_reached;
+};
 
 class TestBtDevice: public ::testing::Test
 {
@@ -155,6 +183,22 @@ TEST_F(TestBtDevice, test_connect_and_disconnect)
     EXPECT_TRUE(_daemon.called(device_interface, "Disconnect"));
 }
 
+TEST_F(TestBtDevice, test_stop_right_after_start_does_not_wait_for_the_connection)
+{
+    _daemon.on(device_interface, "Connect", [](const dbus::Message &) {});
+    _daemon.serve();
+    EarlyStopDevice device("early");
+    ASSERT_TRUE(device.set_address(device_address));
+
+    Stopwatch stopwatch;
+    (void)device.start();
+    const Duration elapsed = stopwatch.time();
+    device.stopper.join();
+    _daemon.stop();
+
+    EXPECT_LT(elapsed, Duration(time::sec(10)));
+}
+
 TEST_F(TestBtDevice, test_unknown_device)
 {
     _daemon.serve();
@@ -199,6 +243,43 @@ TEST_F(TestBtDevice, test_remote_disconnection)
     EXPECT_EQ(read.error().code, ErrorCode::closed);
     EXPECT_FALSE(_started);
     EXPECT_EQ(_events, (std::vector<Device::Event> {Device::Event::connected, Device::Event::disconnected}));
+}
+
+TEST_F(TestBtDevice, test_forged_disconnection_is_ignored)
+{
+    if (!can_forge_signal())
+        GTEST_SKIP() << "no busctl";
+    _daemon.serve();
+    Waitable waitable;
+    bool disconnected = false;
+    Handler<Device *> watcher([&waitable, &disconnected](Device *device) {
+        if (device->last_event() != Device::Event::disconnected)
+            return;
+        {
+            auto guard = waitable.guard();
+            disconnected = true;
+        }
+        waitable.notify_all();
+    });
+    _device.add_observer(&watcher);
+    ASSERT_NO_FATAL_FAILURE(this->connect());
+
+    const bool forged = forge_signal(shared_bus()->address(),
+                                     {device_path,
+                                      properties_interface,
+                                      "PropertiesChanged",
+                                      "sa{sv}as",
+                                      device_interface,
+                                      "1",
+                                      "Connected",
+                                      "b",
+                                      "false",
+                                      "0"});
+    const bool dropped_link = waitable.wait_for(Duration(time::sec(1)), [&disconnected] { return disconnected; });
+    this->disconnect();
+
+    EXPECT_TRUE(forged);
+    EXPECT_FALSE(dropped_link);
 }
 
 TEST_F(TestBtDevice, test_info)
@@ -255,6 +336,38 @@ TEST_F(TestBtDevice, test_services)
     EXPECT_EQ(listed_alert.handle, 0x0010);
     EXPECT_EQ(listed_alert.properties, GattCharacteristic::indicate);
     EXPECT_TRUE(listed_alert.descriptors.empty());
+}
+
+TEST_F(TestBtDevice, test_services_from_the_connected_observer)
+{
+    _daemon.on(device_interface, "Connect", [this](const dbus::Message & call) {
+        _daemon.set_property(device_path, device_interface, "Connected", true);
+        _daemon.set_property(device_path, device_interface, "ServicesResolved", false);
+        _daemon.reply(call, {});
+        _daemon.emit_properties_changed(device_path, device_interface, {{"ServicesResolved", true}});
+    });
+    _daemon.serve();
+    size_t listed_services = 0;
+    std::string listing_error;
+    Handler<Device *> lister([&listed_services, &listing_error](Device *device) {
+        if (device->last_event() != Device::Event::connected)
+            return;
+        auto services = device->services();
+        if (services)
+            listed_services = services->size();
+        else
+            listing_error = services.error().message;
+    });
+    _device.add_observer(&lister);
+
+    _running = std::jthread([this] { _started = _device.start(); });
+    const bool ready = _device.wait_ready(Duration(time::sec(40)));
+    this->disconnect();
+    _daemon.stop();
+
+    EXPECT_TRUE(ready);
+    EXPECT_EQ(listing_error, "");
+    EXPECT_EQ(listed_services, 1u);
 }
 
 TEST_F(TestBtDevice, test_services_need_connection)

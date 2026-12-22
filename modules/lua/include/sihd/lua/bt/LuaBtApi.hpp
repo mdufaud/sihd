@@ -6,6 +6,7 @@
 // clang-format on
 
 #include <sihd/bt/Device.hpp>
+#include <sihd/bt/GattServer.hpp>
 #include <sihd/bt/Scanner.hpp>
 #include <sihd/bt/adapter.hpp>
 
@@ -35,6 +36,15 @@ struct luabridge::Stack<sihd::bt::Scanner::Event>: luabridge::Enum<sihd::bt::Sca
 template <>
 struct luabridge::Stack<sihd::bt::WriteType>
     : luabridge::Enum<sihd::bt::WriteType, sihd::bt::WriteType::with_response, sihd::bt::WriteType::without_response>
+{
+};
+
+template <>
+struct luabridge::Stack<sihd::bt::LocalCharacteristic::Security>
+    : luabridge::Enum<sihd::bt::LocalCharacteristic::Security,
+                      sihd::bt::LocalCharacteristic::Security::none,
+                      sihd::bt::LocalCharacteristic::Security::encrypted,
+                      sihd::bt::LocalCharacteristic::Security::authenticated>
 {
 };
 

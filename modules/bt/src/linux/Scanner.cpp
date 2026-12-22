@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <optional>
 
 #include <sihd/bt/Scanner.hpp>
@@ -19,6 +20,9 @@ namespace
 
 constexpr ZStringView interfaces_added_rule = "type='signal',sender='org.bluez',"
                                               "interface='org.freedesktop.DBus.ObjectManager',member='InterfacesAdded'";
+constexpr ZStringView
+    interfaces_removed_rule = "type='signal',sender='org.bluez',"
+                              "interface='org.freedesktop.DBus.ObjectManager',member='InterfacesRemoved'";
 constexpr ZStringView
     properties_changed_rule = "type='signal',sender='org.bluez',"
                               "interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',"
@@ -53,7 +57,8 @@ dbus::Dict filter_of(const ScanFilter & filter, bool duplicates)
     return entries;
 }
 
-// InterfacesAdded (o, a{sa{sv}}) or a Device1 PropertiesChanged (s, a{sv}, as): the device path it changed
+// InterfacesAdded (o, a{sa{sv}}), InterfacesRemoved (o, as) or a Device1 PropertiesChanged (s, a{sv}, as):
+// the device path it changed
 Result<std::optional<std::string>> apply_signal(bluez::ManagedObjects & objects, const dbus::Message & message)
 {
     dbus::Iter body(message);
@@ -67,14 +72,30 @@ Result<std::optional<std::string>> apply_signal(bluez::ManagedObjects & objects,
         return objects.devices.contains(*path) ? std::optional<std::string>(*path) : std::nullopt;
     }
 
+    if (message.member() == "InterfacesRemoved")
+    {
+        auto path = body.get<std::string>();
+        SIHD_UNEXPECTED_RETURN(path);
+        body.next();
+        auto removed = body.get_array<std::string>();
+        SIHD_UNEXPECTED_RETURN(removed);
+        if (std::ranges::find(*removed, std::string_view(bluez::device_interface)) != removed->end())
+            objects.devices.erase(*path);
+        return std::nullopt;
+    }
+
     auto interface = body.get<std::string>();
     SIHD_UNEXPECTED_RETURN(interface);
     if (message.member() != "PropertiesChanged" || *interface != bluez::device_interface)
         return std::nullopt;
     body.next();
 
+    // a removed device stays forgotten: InterfacesAdded comes before its next change
     const std::string path = message.path();
-    auto parsed = bluez::read_device_properties(objects.devices[path], body);
+    const auto device = objects.devices.find(path);
+    if (device == objects.devices.end())
+        return std::nullopt;
+    auto parsed = bluez::read_device_properties(device->second, body);
     SIHD_UNEXPECTED_RETURN(parsed);
     return path;
 }
@@ -105,7 +126,9 @@ bool Scanner::_scan()
     // subscribed before the snapshot: no change falls between both
     auto added_matched = connection.add_match(interfaces_added_rule);
     auto changed_matched = connection.add_match(properties_changed_rule);
-    if (SIHD_UNEXPECTED_LOG(added_matched) || SIHD_UNEXPECTED_LOG(changed_matched))
+    auto removed_matched = connection.add_match(interfaces_removed_rule);
+    if (SIHD_UNEXPECTED_LOG(added_matched) || SIHD_UNEXPECTED_LOG(changed_matched)
+        || SIHD_UNEXPECTED_LOG(removed_matched))
         return false;
 
     auto objects = bluez::managed_objects(connection);

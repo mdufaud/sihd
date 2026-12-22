@@ -15,7 +15,7 @@ Packet capture, packet injection and capture-file I/O on top of libpcap. It offe
 ### Live capture
 
 - `Sniffer`: `Configurable`, `IReaderTimestamp`, blocking service and `Observable<Sniffer>`. Typical sequence, from the demo: `open(source)`, configure, `activate()`, `set_filter(bpf)`, `sniff()`, `close()`.
-  - Lifecycle: `open`, `close`, `is_open`, `activate`, `is_active`, `pollable_fd` (`Result<int>`, `not_found` without a selectable fd, `not_supported` on Windows). Not open, `activate` returns `not_initialized` and `interrupt` does nothing.
+  - Lifecycle: `open`, `close`, `is_open`, `activate`, `is_active`, `pollable_fd` (`Result<int>`, `not_found` without a selectable fd, `not_supported` on Windows). Not open, `activate` and `pollable_fd` return `not_initialized`, `interrupt` does nothing, the setters and predicates return false, `snaplen` and `datalink` -1, `datalinks` and `timestamp_types` are empty and `stats` has no value. An observer that throws during `sniff` or `start` breaks the loop: the call returns false and the error is logged.
   - Reading: `sniff` (one buffer of packets), `read_next` (one packet), `get_read_data`, `get_read_timestamp`, `packet_len` (length on the wire, larger than the data when the snaplen cut it), `array` / `data`. `interrupt()`, from any thread, makes a blocked `read_next` or `sniff` return without a packet: on Linux, libpcap keeps polling past the `timeout` of a quiet interface.
   - Injection: `inject(frame)` sends a raw link-layer frame (Ethernet header included on `DLT_EN10MB`) and returns the number of bytes sent. Errors: `not_initialized` when the handle is not open or not activated, `io_error` with the libpcap message otherwise. It needs the same privileges as capturing (`CAP_NET_RAW` on Linux). A libpcap handle is not thread-safe: while `start()` captures on another thread, inject from a second `Sniffer` opened on the same device.
   - Capture options: `set_filter` (BPF), `set_promiscuous`, `set_monitor`, `set_immediate`, `set_nonblock`, `set_timeout`, `set_snaplen`, `set_buffer_size`, `set_direction`, `set_datalink`, `set_timestamp_type`, `set_timestamp_nano`, `set_max_sniff`, `set_linux_protocol`.
@@ -23,8 +23,8 @@ Packet capture, packet injection and capture-file I/O on top of libpcap. It offe
 
 ### Capture files
 
-- `PcapReader`: reads pcap and pcapng files, by path or `FILE *`, with micro or nano timestamp precision (`open_micro_precision`, `open_nano_precision`). `read_next` returns `false` at end of file, `get_read_data` and `get_read_timestamp` give the current packet. Metadata: `snaplen`, `datalink`, `major_version`, `minor_version`, `is_swapped`, `packet_len`, `packet_caplen`, `file`, `error`.
-- `PcapWriter`: writes packets to a file. `open(path[, datalink[, snaplen]])`, `write` (with no timestamp, a `Timestamp`, or seconds and microseconds), `set_snaplen`, `set_datalink`, `flush`, `pos`, `file`, `error`. Not open, `write` and `pos` return -1, `flush` false and `file` nullptr.
+- `PcapReader`: reads pcap and pcapng files, by path or `FILE *`, with micro or nano timestamp precision (`open_micro_precision`, `open_nano_precision`). `read_next` returns `false` at end of file, `get_read_data` and `get_read_timestamp` give the current packet, none after a read that returned no packet. Metadata: `snaplen`, `datalink`, `major_version`, `minor_version`, `is_swapped`, `packet_len`, `packet_caplen`, `file`, `error`.
+- `PcapWriter`: writes packets to a file. `open(path[, datalink[, snaplen]])`, `write` (with no timestamp, a `Timestamp`, or seconds and microseconds), `set_snaplen`, `set_datalink`, `flush`, `pos`, `file`, `error`. Not open, `write` and `pos` return -1, `flush` false and `file` nullptr. `write` returns -1 once the file refused a write, and `close` returns false when the capture could not be written whole.
 
 ### Capture device
 
@@ -45,7 +45,7 @@ Packet capture, packet injection and capture-file I/O on top of libpcap. It offe
 - `utils::init`: libpcap initialization options.
 - `utils::lookupnet`: IPv4 network address and mask of a device.
 - `utils::version`, `utils::status_str`.
-- `utils::datalink`, `utils::datalink_str`, `utils::datalink_desc` and the matching `timestamp_type*` and `is_*` checks: conversions between libpcap link-type and timestamp-type codes and their names.
+- `utils::datalink`, `utils::datalink_str`, `utils::datalink_desc` and the matching `timestamp_type*` and `is_*` checks: conversions between libpcap link-type and timestamp-type codes and their names. An unknown code has an empty name.
 
 ## Example
 

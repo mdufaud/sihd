@@ -18,7 +18,8 @@ Delimited text reading and writing. The reader skips comment lines, splits each 
 - `open(path)`, `is_open()`, `close()`: file lifecycle.
 - `set_delimiter(c)`, `set_commentary(c)`: delimiter (default `,`) and comment character (default `#`).
 - `set_timestamp_col(n)`, `set_timestamp_format(format)`: column holding the timestamp of each line, and its format.
-- `read_next()`: reads the next data line, returns `Result<bool>` (`false` at end of file); comment lines are skipped; a quoted field still open at the end of the file is an `invalid_argument` error.
+- `read_next()`: reads the next data line, returns `Result<bool>` (`false` at end of file); comment lines are skipped; a quoted field still open at the end of the file is an `invalid_argument` error. The `\r` of a CRLF line end is dropped, the one inside a quoted field is kept.
+- `set_max_record_size(bytes)`: bound of one record, its line ends included, 16 MiB by default, 0 for none. A longer record is an `overflow` error, and the next read starts at the following line.
 - `columns()`: columns of the last line read; the reference is overwritten by the next read.
 - `get_read_timestamp()`, `get_read_data(view)`: `IReaderTimestamp` accessors for the current line.
 

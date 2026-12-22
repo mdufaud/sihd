@@ -12,6 +12,7 @@
 #include <sihd/bt/Device.hpp>
 #include <sihd/sys/os.hpp>
 #include <sihd/util/Logger.hpp>
+#include <sihd/util/Stopwatch.hpp>
 #include <sihd/util/Waitable.hpp>
 #include <sihd/util/time.hpp>
 
@@ -328,6 +329,8 @@ struct Device::Impl
 
         // the device path once calls is open and events subscribed to the device signals
         Result<std::string> open(dbus::Connection & events, const std::string & address, size_t adapter_index);
+        // until ServicesResolved or the connect timeout: false on a stop or a lost link
+        bool wait_services(const Device & device, dbus::Connection & events);
         // until a stop or a lost link
         void follow(Device & device, dbus::Connection & events);
         // false once the link is lost
@@ -363,6 +366,24 @@ Result<std::string> Device::Impl::open(dbus::Connection & events, const std::str
     };
     services_resolved = device->second.services_resolved;
     return path;
+}
+
+bool Device::Impl::wait_services(const Device & device, dbus::Connection & events)
+{
+    const Stopwatch stopwatch;
+    dbus::Message signal;
+    while (!device.service_stop_requested() && !services_resolved)
+    {
+        const Duration left = bluez::connect_timeout - stopwatch.time();
+        if (left <= Duration(0))
+            break;
+        auto received = signal.receive(events, left);
+        if (SIHD_UNEXPECTED_LOG(received))
+            return false;
+        if (*received && signal.path() == device_path && !this->follow_device(signal))
+            return false;
+    }
+    return !device.service_stop_requested();
 }
 
 void Device::Impl::follow(Device & device, dbus::Connection & events)
@@ -752,6 +773,12 @@ bool Device::on_start()
     auto device_path = _impl->open(*events, _address, _adapter_index);
     if (SIHD_UNEXPECTED_LOG(device_path))
         return false;
+    // a stop that came before open() set the wake interrupted nothing
+    if (this->service_stop_requested())
+    {
+        _impl->close(*events, false);
+        return false;
+    }
 
     // through an object server: a stop interrupts the wait
     dbus::ObjectServer server(*events);
@@ -760,6 +787,7 @@ bool Device::on_start()
                              return server.call(request, bluez::connect_timeout);
                          });
 
+    bool linked = false;
     if (connected)
     {
         // the call dropped the signals it received meanwhile: ServicesResolved may already be set
@@ -774,9 +802,14 @@ bool Device::on_start()
             _impl->running = true;
             _impl->services_resolved = resolved.value_or(false);
         }
-        this->_publish_event(Event::connected);
-        this->service_set_ready();
-        _impl->follow(*this, *events);
+        // an observer of connected may call services(), which only this thread can unblock
+        linked = _impl->wait_services(*this, *events);
+        if (linked)
+        {
+            this->_publish_event(Event::connected);
+            this->service_set_ready();
+            _impl->follow(*this, *events);
+        }
     }
     else
         SIHD_LOG(error, "Device: cannot connect {}: {}", _address, bluez::error_of(connected.error()).message);
@@ -788,7 +821,7 @@ bool Device::on_start()
         std::lock_guard lock(_pending_mutex);
         _pending.clear();
     }
-    if (connected)
+    if (linked)
         this->_publish_event(Event::disconnected);
     return connected && stopped;
 }

@@ -192,6 +192,45 @@ TEST_F(TestBtScan, test_scan_follows_signals)
     EXPECT_EQ(scanner.results().at(other_address).identifier, "newcomer");
 }
 
+TEST_F(TestBtScan, test_scan_ignores_a_forged_device)
+{
+    if (!can_forge_signal())
+        GTEST_SKIP() << "no busctl";
+    _daemon.on(adapter_interface, "StartDiscovery", [this](const dbus::Message & call) {
+        EXPECT_TRUE(forge_signal(shared_bus()->address(),
+                                 {"/",
+                                  object_manager_interface,
+                                  "InterfacesAdded",
+                                  "oa{sa{sv}}",
+                                  other_path,
+                                  "1",
+                                  device_interface,
+                                  "4",
+                                  "Adapter",
+                                  "o",
+                                  adapter_path,
+                                  "Address",
+                                  "s",
+                                  other_address,
+                                  "Name",
+                                  "s",
+                                  "forged",
+                                  "RSSI",
+                                  "n",
+                                  "-40"}));
+        _daemon.reply(call, {});
+    });
+    _daemon.serve();
+    Scanner scanner("scanner");
+
+    const bool scanned = scanner.scan_for(Duration(time::milli(500)));
+    _daemon.stop();
+
+    EXPECT_TRUE(scanned);
+    EXPECT_TRUE(scanner.results().contains(device_address));
+    EXPECT_FALSE(scanner.results().contains(other_address));
+}
+
 TEST_F(TestBtScan, test_lost_device)
 {
     this->record_filter();
@@ -233,6 +272,54 @@ TEST_F(TestBtScan, test_lost_device)
     EXPECT_EQ(_duplicates, std::optional<bool>(true));
     EXPECT_EQ(events_seen, (std::vector<Scanner::Event> {Scanner::Event::found, Scanner::Event::lost}));
     EXPECT_FALSE(scanner.results().contains(other_address));
+}
+
+TEST_F(TestBtScan, test_device_removed_by_bluez_is_forgotten)
+{
+    static constexpr char third_address[] = "77:88:99:AA:BB:CC";
+    static constexpr char third_path[] = "/org/bluez/hci0/dev_77_88_99_AA_BB_CC";
+    _daemon.on(adapter_interface, "StartDiscovery", [this](const dbus::Message & call) {
+        _daemon.reply(call, {});
+        _daemon.emit("/",
+                     object_manager_interface,
+                     "InterfacesAdded",
+                     {dbus::ObjectPath(other_path),
+                      interfaces(device_interface, device_properties(other_address, "newcomer", -70))});
+        _daemon.emit("/",
+                     object_manager_interface,
+                     "InterfacesRemoved",
+                     {dbus::ObjectPath(other_path), std::vector<std::string> {device_interface}});
+        _daemon.emit_properties_changed(other_path, device_interface, {{"RSSI", int16_t {-40}}});
+        _daemon.emit("/",
+                     object_manager_interface,
+                     "InterfacesAdded",
+                     {dbus::ObjectPath(third_path),
+                      interfaces(device_interface, device_properties(third_address, "barrier", -50))});
+    });
+    _daemon.serve();
+    Scanner scanner("scanner");
+    Synchronizer barrier;
+    barrier.init_sync(2);
+    std::vector<int16_t> rssi_seen;
+
+    Handler<Scanner *> observer([&barrier, &rssi_seen](Scanner *scanner) {
+        const std::optional<ScanResult> last = scanner->last_result();
+        if (last->address == other_address)
+            rssi_seen.push_back(last->rssi);
+        else if (last->address == third_address)
+            barrier.sync(Duration(time::sec(5)));
+    });
+    scanner.add_observer(&observer);
+
+    std::jthread scanning([&scanner] { (void)scanner.start(); });
+    ASSERT_TRUE(scanner.wait_ready(Duration(time::sec(5))));
+    const bool synced = barrier.sync(Duration(time::sec(5)));
+    scanner.stop();
+    scanning.join();
+    _daemon.stop();
+
+    EXPECT_TRUE(synced);
+    EXPECT_EQ(rssi_seen, std::vector<int16_t> {-70});
 }
 
 TEST_F(TestBtScan, test_scan_filter)

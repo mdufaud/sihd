@@ -17,11 +17,27 @@ struct Sniffer::Impl
 {
         pcap_t *pcap_ptr {nullptr};
         struct pcap_stat pcap_stats {};
+        // what an observer threw during the last pcap_loop or pcap_dispatch
+        std::optional<std::string> callback_error;
 
-        static void callback(u_char *user, const struct pcap_pkthdr *h, const u_char *bytes)
+        // no exception crosses the frames of libpcap
+        static void callback(u_char *user, const struct pcap_pkthdr *h, const u_char *bytes) noexcept
         {
             auto *obj = reinterpret_cast<Sniffer *>(user);
-            obj->_new_packet(h, bytes);
+            try
+            {
+                obj->_new_packet(h, bytes);
+            }
+            catch (const std::exception & exception)
+            {
+                obj->_impl_ptr->callback_error = exception.what();
+                pcap_breakloop(obj->_impl_ptr->pcap_ptr);
+            }
+            catch (...)
+            {
+                obj->_impl_ptr->callback_error = "unknown exception";
+                pcap_breakloop(obj->_impl_ptr->pcap_ptr);
+            }
         }
 };
 
@@ -123,7 +139,13 @@ bool Sniffer::on_start()
     if (this->is_open() == false)
         return false;
     this->service_set_ready();
+    _impl_ptr->callback_error.reset();
     int ret = pcap_loop(_impl_ptr->pcap_ptr, _max_sniff, Sniffer::Impl::callback, (u_char *)this);
+    if (_impl_ptr->callback_error)
+    {
+        SIHD_LOG(error, "Sniffer: packet observer threw: {}", *_impl_ptr->callback_error);
+        return false;
+    }
     if (ret == PCAP_ERROR)
     {
         SIHD_LOG(error, "Sniffer: {}", this->error());
@@ -148,7 +170,13 @@ bool Sniffer::sniff()
 {
     if (this->is_open() == false)
         return false;
+    _impl_ptr->callback_error.reset();
     int ret = pcap_dispatch(_impl_ptr->pcap_ptr, _max_sniff, Sniffer::Impl::callback, (u_char *)this);
+    if (_impl_ptr->callback_error)
+    {
+        SIHD_LOG(error, "Sniffer: packet observer threw: {}", *_impl_ptr->callback_error);
+        return false;
+    }
     if (ret == PCAP_ERROR)
     {
         SIHD_LOG(error, "Sniffer: {}", this->error());
@@ -228,6 +256,8 @@ Result<Timestamp> Sniffer::get_read_timestamp() const
 
 Result<int> Sniffer::pollable_fd()
 {
+    if (this->is_open() == false)
+        return std::unexpected(Error(not_initialized, "not open"));
 #if !defined(__SIHD_WINDOWS__)
     const int fd = pcap_get_selectable_fd(_impl_ptr->pcap_ptr);
     if (fd < 0)
@@ -240,6 +270,8 @@ Result<int> Sniffer::pollable_fd()
 
 std::optional<Sniffer::Stats> Sniffer::stats()
 {
+    if (!this->_check_open())
+        return std::nullopt;
     if (pcap_stats(_impl_ptr->pcap_ptr, &_impl_ptr->pcap_stats) == 0)
     {
         return Stats {
@@ -257,6 +289,14 @@ std::string Sniffer::error()
     if (_impl_ptr->pcap_ptr == nullptr)
         return {};
     return pcap_geterr(_impl_ptr->pcap_ptr);
+}
+
+bool Sniffer::_check_open() const
+{
+    if (this->is_open())
+        return true;
+    SIHD_LOG(error, "Sniffer: not open");
+    return false;
 }
 
 void Sniffer::_log_if_error(int ret)
@@ -277,6 +317,8 @@ void Sniffer::_log_if_error(int ret)
 
 std::vector<int> Sniffer::datalinks()
 {
+    if (!this->_check_open())
+        return {};
     std::vector<int> ret;
     int *list = nullptr;
     int count = pcap_list_datalinks(_impl_ptr->pcap_ptr, &list);
@@ -294,6 +336,8 @@ std::vector<int> Sniffer::datalinks()
 
 std::vector<int> Sniffer::timestamp_types()
 {
+    if (!this->_check_open())
+        return {};
     std::vector<int> ret;
     int *list = nullptr;
     int count = pcap_list_tstamp_types(_impl_ptr->pcap_ptr, &list);
@@ -311,6 +355,8 @@ std::vector<int> Sniffer::timestamp_types()
 
 bool Sniffer::can_monitor()
 {
+    if (!this->_check_open())
+        return false;
     // 1 when monitor mode can be set, 0 when it cannot, negative on error
     int ret = pcap_can_set_rfmon(_impl_ptr->pcap_ptr);
     if (ret < 0)
@@ -320,6 +366,8 @@ bool Sniffer::can_monitor()
 
 bool Sniffer::is_nonblock()
 {
+    if (!this->_check_open())
+        return false;
     char errbuf[PCAP_ERRBUF_SIZE];
     int ret = pcap_getnonblock(_impl_ptr->pcap_ptr, errbuf);
     if (ret < 0)
@@ -329,11 +377,15 @@ bool Sniffer::is_nonblock()
 
 bool Sniffer::timestamp_nano()
 {
+    if (!this->_check_open())
+        return false;
     return pcap_get_tstamp_precision(_impl_ptr->pcap_ptr) == PCAP_TSTAMP_PRECISION_NANO;
 }
 
 bool Sniffer::timestamp_micro()
 {
+    if (!this->_check_open())
+        return false;
     return pcap_get_tstamp_precision(_impl_ptr->pcap_ptr) == PCAP_TSTAMP_PRECISION_MICRO;
 }
 
@@ -344,19 +396,25 @@ int Sniffer::timestamp_type()
 
 int Sniffer::snaplen()
 {
+    if (!this->_check_open())
+        return -1;
     return pcap_snapshot(_impl_ptr->pcap_ptr);
 }
 
 int Sniffer::datalink()
 {
+    if (!this->_check_open())
+        return -1;
     return pcap_datalink(_impl_ptr->pcap_ptr);
 }
 
 bool Sniffer::set_filter(ZStringView filter)
 {
+    if (!this->_check_open())
+        return false;
     bpf_u_int32 netmask = PCAP_NETMASK_UNKNOWN;
     bool optimize = true;
-    struct bpf_program pcap_filter;
+    struct bpf_program pcap_filter {};
     int ret = pcap_compile(_impl_ptr->pcap_ptr, &pcap_filter, filter.c_str(), (int)optimize, netmask);
     if (ret == 0)
         ret = pcap_setfilter(_impl_ptr->pcap_ptr, &pcap_filter);
@@ -367,6 +425,8 @@ bool Sniffer::set_filter(ZStringView filter)
 
 bool Sniffer::set_direction(std::string_view direction)
 {
+    if (!this->_check_open())
+        return false;
     pcap_direction_t dir;
     if (direction == "in")
         dir = PCAP_D_IN;
@@ -393,6 +453,8 @@ bool Sniffer::set_max_sniff(size_t max)
 
 bool Sniffer::set_linux_protocol(int protocol)
 {
+    if (!this->_check_open())
+        return false;
 #if defined(__SIHD_LINUX__) && !defined(__SIHD_EMSCRIPTEN__)
     int ret = pcap_set_protocol_linux(_impl_ptr->pcap_ptr, protocol);
     if (ret != 0)
@@ -407,6 +469,8 @@ bool Sniffer::set_linux_protocol(int protocol)
 
 bool Sniffer::set_promiscuous(bool active)
 {
+    if (!this->_check_open())
+        return false;
     int ret = pcap_set_promisc(_impl_ptr->pcap_ptr, (int)active);
     if (ret != 0)
         SIHD_LOG(error, "Sniffer: cannot set promiscuous mode on an activated capture handle");
@@ -415,6 +479,8 @@ bool Sniffer::set_promiscuous(bool active)
 
 bool Sniffer::set_monitor(bool active)
 {
+    if (!this->_check_open())
+        return false;
     int ret = pcap_set_rfmon(_impl_ptr->pcap_ptr, (int)active);
     if (ret != 0)
         SIHD_LOG(error, "Sniffer: cannot set monitor mode on an activated capture handle");
@@ -423,6 +489,8 @@ bool Sniffer::set_monitor(bool active)
 
 bool Sniffer::set_immediate(bool active)
 {
+    if (!this->_check_open())
+        return false;
     int ret = pcap_set_immediate_mode(_impl_ptr->pcap_ptr, (int)active);
     if (ret != 0)
         SIHD_LOG(error, "Sniffer: cannot set immediate mode on an activated capture handle");
@@ -431,6 +499,8 @@ bool Sniffer::set_immediate(bool active)
 
 bool Sniffer::set_buffer_size(int size)
 {
+    if (!this->_check_open())
+        return false;
     int ret = pcap_set_buffer_size(_impl_ptr->pcap_ptr, size);
     if (ret != 0)
         SIHD_LOG(error, "Sniffer: cannot set buffer size on an activated capture handle");
@@ -439,6 +509,8 @@ bool Sniffer::set_buffer_size(int size)
 
 bool Sniffer::set_datalink(int datalink)
 {
+    if (!this->_check_open())
+        return false;
     int ret = pcap_set_datalink(_impl_ptr->pcap_ptr, datalink);
     this->_log_if_error(ret);
     return ret == 0;
@@ -446,6 +518,8 @@ bool Sniffer::set_datalink(int datalink)
 
 bool Sniffer::set_timestamp_type(int ts_type)
 {
+    if (!this->_check_open())
+        return false;
     int ret = pcap_set_tstamp_type(_impl_ptr->pcap_ptr, ts_type);
     this->_log_if_error(ret);
     return ret == 0;
@@ -453,6 +527,8 @@ bool Sniffer::set_timestamp_type(int ts_type)
 
 bool Sniffer::set_timestamp_nano(bool active)
 {
+    if (!this->_check_open())
+        return false;
     int ret = pcap_set_tstamp_precision(_impl_ptr->pcap_ptr,
                                         active ? PCAP_TSTAMP_PRECISION_NANO : PCAP_TSTAMP_PRECISION_MICRO);
     this->_log_if_error(ret);
@@ -462,6 +538,8 @@ bool Sniffer::set_timestamp_nano(bool active)
 
 bool Sniffer::set_snaplen(int len)
 {
+    if (!this->_check_open())
+        return false;
     int ret = pcap_set_snaplen(_impl_ptr->pcap_ptr, len);
     if (ret != 0)
         SIHD_LOG(error, "Sniffer: cannot set snaplen on an activated capture handle");
@@ -470,6 +548,8 @@ bool Sniffer::set_snaplen(int len)
 
 bool Sniffer::set_timeout(int ms)
 {
+    if (!this->_check_open())
+        return false;
     int ret = pcap_set_timeout(_impl_ptr->pcap_ptr, ms);
     if (ret != 0)
         SIHD_LOG(error, "Sniffer: cannot set timeout on an activated capture handle");
@@ -478,6 +558,8 @@ bool Sniffer::set_timeout(int ms)
 
 bool Sniffer::set_nonblock(bool block)
 {
+    if (!this->_check_open())
+        return false;
     char errbuf[PCAP_ERRBUF_SIZE];
     int ret = pcap_setnonblock(_impl_ptr->pcap_ptr, (int)block, errbuf);
     if (ret != 0)

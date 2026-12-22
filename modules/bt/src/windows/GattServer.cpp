@@ -29,6 +29,7 @@ namespace
 const Duration call_timeout(time::sec(10));
 // the ATT errors the server answers
 constexpr BYTE write_not_permitted = 0x03;
+constexpr BYTE invalid_offset = 0x07;
 constexpr BYTE unlikely_error = 0x0e;
 
 using ReadHandler = foundation::ITypedEventHandler<gatt::GattLocalCharacteristic *, gatt::GattReadRequestedEventArgs *>;
@@ -149,10 +150,15 @@ void answer_write(Sink & sink, size_t index, gatt::IGattWriteRequestedEventArgs 
         gatt::GattWriteOption option = gatt::GattWriteOption_WriteWithResponse;
         (*request)->get_Value(&value);
         (*request)->get_Option(&option);
+        UINT32 offset = 0;
+        (*request)->get_Offset(&offset);
 
-        const bool accepted = sink.write(index, winrt::read_buffer(value.Get()));
+        // a fragment is not the value
+        const bool accepted = offset == 0 && sink.write(index, winrt::read_buffer(value.Get()));
         // a write without response gets no answer
-        if (option == gatt::GattWriteOption_WriteWithResponse && accepted)
+        if (option == gatt::GattWriteOption_WriteWithResponse && offset != 0)
+            (*request)->RespondWithProtocolError(invalid_offset);
+        else if (option == gatt::GattWriteOption_WriteWithResponse && accepted)
             (*request)->Respond();
         else if (option == gatt::GattWriteOption_WriteWithResponse)
             (*request)->RespondWithProtocolError(write_not_permitted);
@@ -173,6 +179,16 @@ Result<void> add_characteristic(gatt::IGattLocalService *service, const std::sha
     HRESULT hr = (*parameters)
                      ->put_CharacteristicProperties(
                          static_cast<gatt::GattCharacteristicProperties>(published.characteristic.properties));
+    if (SUCCEEDED(hr) && published.characteristic.security != LocalCharacteristic::Security::none)
+    {
+        const gatt::GattProtectionLevel level = published.characteristic.security
+                                                        == LocalCharacteristic::Security::encrypted
+                                                    ? gatt::GattProtectionLevel_EncryptionRequired
+                                                    : gatt::GattProtectionLevel_EncryptionAndAuthenticationRequired;
+        hr = (*parameters)->put_ReadProtectionLevel(level);
+        if (SUCCEEDED(hr))
+            hr = (*parameters)->put_WriteProtectionLevel(level);
+    }
     if (SUCCEEDED(hr))
         hr = service->CreateCharacteristicAsync(*uuid, parameters->Get(), &creating);
     if (FAILED(hr))

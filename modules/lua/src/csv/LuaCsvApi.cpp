@@ -116,6 +116,7 @@ void LuaCsvApi::load_base(Vm & vm)
         .addFunction("set_commentary", checked<+[](CsvReader *self, luabridge::LuaRef c) {
                          return self->set_commentary(opt_char(c, '#'));
                      }>)
+        .addFunction("set_max_record_size", &CsvReader::set_max_record_size)
         .addFunction("set_timestamp_col", &CsvReader::set_timestamp_col)
         .addFunction("set_timestamp_format", &CsvReader::set_timestamp_format)
         .addFunction("read_next", checked<+[](CsvReader *self) {

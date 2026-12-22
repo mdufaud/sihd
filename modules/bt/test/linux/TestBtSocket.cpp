@@ -1,3 +1,5 @@
+#include <fcntl.h>
+
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -5,6 +7,7 @@
 #include <gtest/gtest.h>
 
 #include <sihd/bt/Socket.hpp>
+#include <sihd/sys/os.hpp>
 #include <sihd/util/Array.hpp>
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/time.hpp>
@@ -122,6 +125,21 @@ TEST_F(TestBtSocket, test_connect_rfcomm)
     EXPECT_EQ(_role, "client");
     EXPECT_EQ(_profile_uuid, serial_port_uuid);
     EXPECT_TRUE(_daemon.called(profile_manager_interface, "UnregisterProfile"));
+}
+
+TEST_F(TestBtSocket, test_rfcomm_socket_handed_by_bluez_is_made_blocking)
+{
+    ASSERT_TRUE(sihd::sys::os::set_nonblocking(_peer.local(), true).has_value());
+    _daemon.serve();
+
+    Socket socket;
+    auto connected = socket.connect_rfcomm(device_address, serial_port_uuid);
+    const int flags = ::fcntl(_peer.local(), F_GETFL);
+    _daemon.stop();
+
+    ASSERT_TRUE(connected.has_value()) << connected.error().message;
+    ASSERT_GE(flags, 0);
+    EXPECT_EQ(flags & O_NONBLOCK, 0);
 }
 
 TEST_F(TestBtSocket, test_connect_connected_socket)

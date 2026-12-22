@@ -73,21 +73,32 @@ Result<void> publish_service(JNIEnv *env,
 {
     std::vector<std::string> uuids;
     std::vector<jint> properties;
+    std::vector<jint> securities;
     for (const LocalCharacteristic & characteristic : service.characteristics)
     {
         uuids.emplace_back(characteristic.uuid);
         properties.emplace_back(characteristic.properties);
+        securities.emplace_back(static_cast<jint>(characteristic.security));
     }
     jstring uuid = java::jstring_of(env, service.uuid);
     jobjectArray java_uuids = java::string_array(env, uuids);
     jintArray java_properties = env->NewIntArray(static_cast<jsize>(properties.size()));
     env->SetIntArrayRegion(java_properties, 0, static_cast<jsize>(properties.size()), properties.data());
+    jintArray java_securities = env->NewIntArray(static_cast<jsize>(securities.size()));
+    env->SetIntArrayRegion(java_securities, 0, static_cast<jsize>(securities.size()), securities.data());
 
     completion.expect();
-    env->CallVoidMethod(server, add, uuid, service.primary ? JNI_TRUE : JNI_FALSE, java_uuids, java_properties);
+    env->CallVoidMethod(server,
+                        add,
+                        uuid,
+                        service.primary ? JNI_TRUE : JNI_FALSE,
+                        java_uuids,
+                        java_properties,
+                        java_securities);
     env->DeleteLocalRef(uuid);
     env->DeleteLocalRef(java_uuids);
     env->DeleteLocalRef(java_properties);
+    env->DeleteLocalRef(java_securities);
     auto added = java::check(env, "gatt service");
     SIHD_UNEXPECTED_RETURN(added);
 
@@ -245,7 +256,7 @@ bool GattServer::on_start()
     bool served = true;
     jmethodID add = env->GetMethodID(runtime->classes.local_gatt,
                                      "addService",
-                                     "(Ljava/lang/String;Z[Ljava/lang/String;[I)V");
+                                     "(Ljava/lang/String;Z[Ljava/lang/String;[I[I)V");
     for (const LocalService & service : _services)
     {
         auto added = publish_service(env.get(), server->get(), add, service, sink.completion);

@@ -49,12 +49,13 @@ final class LocalGatt extends BluetoothGattServerCallback {
     }
 
     // completes in nativeOnComplete: the system adds one service at a time
-    synchronized void addService(String uuid, boolean primary, String[] uuids, int[] properties) throws IOException {
+    synchronized void addService(String uuid, boolean primary, String[] uuids, int[] properties, int[] securities)
+        throws IOException {
         int type = primary ? BluetoothGattService.SERVICE_TYPE_PRIMARY : BluetoothGattService.SERVICE_TYPE_SECONDARY;
         BluetoothGattService service = new BluetoothGattService(UUID.fromString(uuid), type);
         for (int i = 0; i < uuids.length; ++i) {
             BluetoothGattCharacteristic characteristic
-                = new BluetoothGattCharacteristic(UUID.fromString(uuids[i]), properties[i], permissions(properties[i]));
+                = new BluetoothGattCharacteristic(UUID.fromString(uuids[i]), properties[i], permissions(properties[i], securities[i]));
             if ((properties[i] & (BluetoothGattCharacteristic.PROPERTY_NOTIFY | BluetoothGattCharacteristic.PROPERTY_INDICATE)) != 0) {
                 int access = BluetoothGattDescriptor.PERMISSION_READ | BluetoothGattDescriptor.PERMISSION_WRITE;
                 characteristic.addDescriptor(new BluetoothGattDescriptor(CCCD, access));
@@ -165,13 +166,20 @@ final class LocalGatt extends BluetoothGattServerCallback {
             server.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null);
     }
 
-    private static int permissions(int properties) {
+    // security is LocalCharacteristic::Security: 0 none, 1 encrypted, 2 authenticated
+    private static int permissions(int properties, int security) {
+        int read = security == 2   ? BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED_MITM
+                   : security == 1 ? BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED
+                                   : BluetoothGattCharacteristic.PERMISSION_READ;
+        int write = security == 2   ? BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED_MITM
+                    : security == 1 ? BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED
+                                    : BluetoothGattCharacteristic.PERMISSION_WRITE;
         int permissions = 0;
         if ((properties & BluetoothGattCharacteristic.PROPERTY_READ) != 0)
-            permissions |= BluetoothGattCharacteristic.PERMISSION_READ;
+            permissions |= read;
         int writes = BluetoothGattCharacteristic.PROPERTY_WRITE | BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE;
         if ((properties & writes) != 0)
-            permissions |= BluetoothGattCharacteristic.PERMISSION_WRITE;
+            permissions |= write;
         return permissions;
     }
 

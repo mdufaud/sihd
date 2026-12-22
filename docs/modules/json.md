@@ -34,6 +34,7 @@ JSON document parsing, typed access and serialization. Parsed documents are back
 - `get<T>()`: typed value for `bool`, `int8_t` to `int64_t`, `uint8_t` to `uint64_t`, `float`, `double`, `std::string` and `std::vector<std::string>`; throws `std::runtime_error` on a type mismatch or a number out of the range of `T` (a float is truncated toward zero first).
 - `get_or<T>(default)`: same as `get<T>()`, returns `default` instead of throwing.
 - `begin()` / `end()` and `Json::iterator`: iterate array elements or object members (`key()`, `value()`).
+- On a parsed document `operator[](size_t)` walks the array from its start: an index loop is quadratic. Walk a large array with `begin()` / `end()`.
 - `operator==`: compares values: numbers whatever their storage (`1`, `1u` and `1.0` are equal), objects whatever their key order.
 
 ### Lazy search

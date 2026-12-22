@@ -35,7 +35,8 @@ PcapWriter::PcapWriter(const std::string & name, Node *parent):
 
 PcapWriter::~PcapWriter()
 {
-    this->close();
+    if (!this->close())
+        SIHD_LOG(error, "PcapWriter: the capture file is incomplete, a write failed");
 }
 
 std::string PcapWriter::error()
@@ -101,8 +102,11 @@ bool PcapWriter::is_open() const
 
 bool PcapWriter::close()
 {
+    bool written = true;
     if (_impl_ptr->dumper_ptr != nullptr)
     {
+        // pcap_dump_close reports nothing
+        written = pcap_dump_flush(_impl_ptr->dumper_ptr) == 0 && ferror(pcap_dump_file(_impl_ptr->dumper_ptr)) == 0;
         pcap_dump_close(_impl_ptr->dumper_ptr);
         _impl_ptr->dumper_ptr = nullptr;
     }
@@ -111,7 +115,7 @@ bool PcapWriter::close()
         pcap_close(_impl_ptr->pcap_ptr);
         _impl_ptr->pcap_ptr = nullptr;
     }
-    return true;
+    return written;
 }
 
 FILE *PcapWriter::file()
@@ -130,6 +134,8 @@ ssize_t PcapWriter::write(ArrCharView view, Timestamp timestamp)
     hdr.len = view.size();
     hdr.ts = time::to_tv(time::to_micro(timestamp.get()));
     pcap_dump((u_char *)_impl_ptr->dumper_ptr, &hdr, (const u_char *)view.data());
+    if (ferror(pcap_dump_file(_impl_ptr->dumper_ptr)) != 0)
+        return -1;
     return view.size();
 }
 
@@ -148,6 +154,8 @@ ssize_t PcapWriter::write(ArrCharView view, time::UnixTime sec, time::UnixTime u
     hdr.ts.tv_sec = sec;
     hdr.ts.tv_usec = usec;
     pcap_dump((u_char *)_impl_ptr->dumper_ptr, &hdr, (const u_char *)view.data());
+    if (ferror(pcap_dump_file(_impl_ptr->dumper_ptr)) != 0)
+        return -1;
     return view.size();
 }
 

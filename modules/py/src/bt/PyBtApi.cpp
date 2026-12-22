@@ -360,8 +360,13 @@ void bind_device(pybind11::module & bt_module)
 
 void bind_local_service(pybind11::module & bt_module)
 {
-    pybind11::class_<bt::LocalCharacteristic>(bt_module, "LocalCharacteristic")
-        .def(pybind11::init<>())
+    pybind11::class_<bt::LocalCharacteristic> local_characteristic(bt_module, "LocalCharacteristic");
+    pybind11::enum_<bt::LocalCharacteristic::Security>(local_characteristic, "Security")
+        .value("none", bt::LocalCharacteristic::Security::none)
+        .value("encrypted", bt::LocalCharacteristic::Security::encrypted)
+        .value("authenticated", bt::LocalCharacteristic::Security::authenticated);
+    local_characteristic.def(pybind11::init<>())
+        .def_readwrite("security", &bt::LocalCharacteristic::security)
         .def_readwrite("uuid", &bt::LocalCharacteristic::uuid)
         .def_readwrite("properties", &bt::LocalCharacteristic::properties)
         .def_property("on_read",
