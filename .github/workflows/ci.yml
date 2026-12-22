@@ -24,6 +24,9 @@ jobs:
     timeout-minutes: 90
     env:
       VCPKG_ROOT: ${{ github.workspace }}/.vcpkg
+      # pinned: the vcpkg scripts and tools are part of every package ABI, following
+      # upstream main made the binary cache restore nothing. Same commit in ci-nightly.yml
+      VCPKG_COMMIT: ab382686cf11388a92ce46f4d306adb0c0993862
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,11 +34,11 @@ jobs:
 
       # full history: the builtin-baseline declared in app.py sits months behind main
       # and a shallow clone cannot resolve it (vcpkg on-demand fetch fails when shallow)
-      - name: Checkout vcpkg (upstream main)
+      - name: Checkout vcpkg (pinned)
         uses: actions/checkout@v4
         with:
           repository: microsoft/vcpkg
-          ref: master
+          ref: ${{ env.VCPKG_COMMIT }}
           path: .vcpkg
           fetch-depth: 0
 
@@ -48,8 +51,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .vcpkg/archives
-          key: vcpkg-x64-linux-${{ hashFiles('app.py', 'site_scons/addon/vcpkg/**', 'site_scons/sbt/vcpkg/**') }}
-          restore-keys: vcpkg-x64-linux-
+          key: vcpkg-x64-linux-${{ env.VCPKG_COMMIT }}-${{ hashFiles('app.py', 'site_scons/addon/extlibs.py', 'site_scons/addon/vcpkg/**', 'site_scons/sbt/vcpkg/**') }}
+          restore-keys: vcpkg-x64-linux-${{ env.VCPKG_COMMIT }}-
 
       - name: Install scons
         run: |
@@ -99,4 +102,4 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: .vcpkg/archives
-          key: vcpkg-x64-linux-${{ hashFiles('app.py', 'site_scons/addon/vcpkg/**', 'site_scons/sbt/vcpkg/**') }}
+          key: vcpkg-x64-linux-${{ env.VCPKG_COMMIT }}-${{ hashFiles('app.py', 'site_scons/addon/extlibs.py', 'site_scons/addon/vcpkg/**', 'site_scons/sbt/vcpkg/**') }}
