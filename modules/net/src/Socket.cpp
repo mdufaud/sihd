@@ -12,6 +12,7 @@
 #include <sihd/util/build.hpp>
 
 #if !defined(__SIHD_WINDOWS__)
+# include <fcntl.h>
 # include <netinet/tcp.h>
 # include <sys/un.h>
 
@@ -648,6 +649,8 @@ Result<void> Socket::open(int domain, int type, int protocol)
     _socket = ::socket(domain, type | SOCK_CLOEXEC, protocol);
 #else
     _socket = ::socket(domain, type, protocol);
+    if (_socket >= 0)
+        ::fcntl(_socket, F_SETFD, FD_CLOEXEC);
 #endif
     _domain = domain;
     _type = type;
@@ -743,6 +746,9 @@ Result<int> Socket::accept(sockaddr *addr, socklen_t *addr_len, int timeout_ms)
 # if defined(__SIHD_WINDOWS__)
     if (accepted)
         SetHandleInformation(reinterpret_cast<HANDLE>(static_cast<uintptr_t>(*accepted)), HANDLE_FLAG_INHERIT, 0);
+# else
+    if (accepted)
+        ::fcntl(static_cast<int>(*accepted), F_SETFD, FD_CLOEXEC);
 # endif
     return accepted;
 #endif

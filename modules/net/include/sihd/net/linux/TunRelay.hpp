@@ -42,6 +42,8 @@ class TunRelay: public sihd::util::Named,
         bool set_udp_timeout(sihd::util::Duration timeout);
         bool set_tcp_timeout(sihd::util::Duration timeout);
         bool set_retransmit_timeout(sihd::util::Duration timeout);
+        bool set_connect_timeout(sihd::util::Duration timeout);
+        bool set_max_flows(size_t max_flows);
 
         // the packet being notified: TCP headers written to the tun are the relay's, not the remote peer's
         sihd::util::ArrUByteView packet() const;

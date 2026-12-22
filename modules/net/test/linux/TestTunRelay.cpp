@@ -46,6 +46,7 @@ constexpr int silence_milliseconds = 300;
 constexpr uint32_t client_isn = 1000;
 
 const Endpoint app4 = {"10.0.0.2", 40000};
+const Endpoint other_app4 = {"10.0.0.2", 40001};
 const Endpoint app6 = {"fd00::2", 40000};
 
 struct Observed
@@ -657,6 +658,65 @@ TEST_F(TestTunRelay, test_tcp_refused_connection_resets)
     EXPECT_TRUE(reset.checksums_valid);
 }
 
+TEST_F(TestTunRelay, test_tcp_connect_timeout_despite_retransmitted_syns)
+{
+    constexpr int syn_period_milliseconds = 100;
+    constexpr int max_syns = 30;
+    Listener listener = make_listener("127.0.0.1");
+    // a full accept queue: the kernel drops the next syn, the relay connection stays pending
+    ASSERT_TRUE(listener.socket.listen(0).has_value());
+    Socket queued;
+    ASSERT_TRUE(queued.open(AF_INET, SOCK_STREAM, IPPROTO_TCP).has_value());
+    ASSERT_TRUE(queued.connect(IpAddr("127.0.0.1", listener.endpoint.port), reply_timeout_milliseconds).has_value());
+    ASSERT_TRUE(_relay.set_connect_timeout(Duration(500ms)));
+    this->start_relay();
+
+    std::optional<std::vector<uint8_t>> reply;
+    for (int i = 0; i < max_syns && !reply; ++i)
+    {
+        this->send(forge_tcp(app4, listener.endpoint, Segment {.seq = client_isn, .flags = syn, .mss = 1460}));
+        reply = this->next_raw(syn_period_milliseconds);
+    }
+
+    ASSERT_TRUE(reply.has_value());
+    EXPECT_EQ(decode(*reply).value_or(Decoded {}).segment.flags, rst | ack);
+}
+
+TEST_F(TestTunRelay, test_tcp_flow_over_the_cap_resets)
+{
+    Listener listener = make_listener("127.0.0.1");
+    ASSERT_TRUE(_relay.set_max_flows(1));
+    this->start_relay();
+    this->handshake(app4, listener.endpoint);
+
+    this->send(forge_tcp(other_app4, listener.endpoint, Segment {.seq = client_isn, .flags = syn, .mss = 1460}));
+    const Decoded reset = this->next_packet();
+
+    EXPECT_EQ(reset.segment.flags, rst | ack);
+    EXPECT_EQ(reset.segment.ack, client_isn + 1);
+    EXPECT_EQ(reset.dst, other_app4);
+}
+
+TEST_F(TestTunRelay, test_udp_flow_over_the_cap_replaces_the_oldest)
+{
+    Listener server = make_udp_server("127.0.0.1");
+    ASSERT_TRUE(_relay.set_max_flows(1));
+    this->start_relay();
+
+    IpAddr oldest;
+    IpAddr newest;
+    this->send(forge_udp(app4, server.endpoint, "first"));
+    ASSERT_EQ(receive_request(server.socket, oldest), "first");
+    this->send(forge_udp(other_app4, server.endpoint, "second"));
+    ASSERT_EQ(receive_request(server.socket, newest), "second");
+    ASSERT_TRUE(server.socket.send_to(oldest, "lost").has_value());
+    ASSERT_TRUE(server.socket.send_to(newest, "pong").has_value());
+    const Decoded reply = this->next_packet();
+
+    EXPECT_EQ(reply.dst, other_app4);
+    EXPECT_EQ(reply.segment.payload, "pong");
+}
+
 TEST_F(TestTunRelay, test_tcp_unknown_flow_resets)
 {
     this->start_relay();
@@ -676,6 +736,8 @@ TEST_F(TestTunRelay, test_setters_reject_invalid_values)
     EXPECT_FALSE(_relay.set_udp_timeout(Duration(0)));
     EXPECT_FALSE(_relay.set_tcp_timeout(Duration(0)));
     EXPECT_FALSE(_relay.set_retransmit_timeout(Duration(0)));
+    EXPECT_FALSE(_relay.set_connect_timeout(Duration(0)));
+    EXPECT_FALSE(_relay.set_max_flows(0));
 }
 
 TEST_F(TestTunRelay, test_setters_refused_while_running)
@@ -687,6 +749,8 @@ TEST_F(TestTunRelay, test_setters_refused_while_running)
     EXPECT_FALSE(_relay.set_udp_timeout(Duration(1s)));
     EXPECT_FALSE(_relay.set_tcp_timeout(Duration(1s)));
     EXPECT_FALSE(_relay.set_retransmit_timeout(Duration(1s)));
+    EXPECT_FALSE(_relay.set_connect_timeout(Duration(1s)));
+    EXPECT_FALSE(_relay.set_max_flows(1));
 }
 
 TEST_F(TestTunRelay, test_relay_stops_when_the_tun_refuses_writes_then_restarts_on_a_new_tun)

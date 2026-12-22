@@ -107,7 +107,8 @@ The way to capture packets on Android without root: libpcap needs `CAP_NET_RAW`,
   - Windows: loads `wintun.dll` (shipped beside the program, from wintun.net) and needs admin rights; a missing DLL is `not_found`, a full ring `would_block`.
 - `sihd/net/linux/TunRelay.hpp`: `linux_::TunRelay`, a blocking service that takes a `Tun` (`set_tun`) and terminates the flows it reads on real sockets:
   - UDP: one connected socket per flow, dropped after `set_udp_timeout` (60 s) of silence;
-  - TCP: the relay answers the handshake once its own connect succeeds (RST when it fails), acknowledges what the socket accepted (the app retransmits the rest), segments the replies at the app MSS inside the app window, retransmits after `set_retransmit_timeout` (1 s, doubled, 8 tries), probes a closed window on the retransmit backoff until it reopens, forwards half-closes and resets, and drops a flow idle for `set_tcp_timeout` (1 h);
+  - `set_max_flows` (512) caps the flows of each protocol: beyond it a new UDP flow replaces the one silent for the longest time, a new TCP one is answered with RST;
+  - TCP: the relay answers the handshake once its own connect succeeds (RST when it fails or outlasts `set_connect_timeout`, 10 s), acknowledges what the socket accepted (the app retransmits the rest), segments the replies at the app MSS inside the app window, retransmits after `set_retransmit_timeout` (1 s, doubled, 8 tries), probes a closed window on the retransmit backoff until it reopens, forwards half-closes and resets, and drops a flow idle for `set_tcp_timeout` (1 h);
   - no window scaling, SACK or timestamps are announced: the app window stays under 64 KiB, enough for a local tun;
   - ICMP, IPv4 fragments and IPv6 extension headers are not relayed;
   - `set_mtu` (1500) sets the MSS announced to the apps.

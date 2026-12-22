@@ -115,7 +115,11 @@ struct TunRelay::Impl
         size_t mtu = default_mtu;
         Duration udp_timeout = Duration(time::seconds(60));
         Duration tcp_timeout = Duration(time::hours(1));
+        // a flow stuck in 'connecting' must not pin an fd for the whole tcp timeout
+        Duration connect_timeout = Duration(time::seconds(10));
         Duration retransmit_timeout = Duration(time::seconds(1));
+        // per protocol, each flow holds an fd: beyond it a tcp flow is refused, a udp one replaces the oldest
+        size_t max_flows = 512;
 
         UdpFlows udp_flows;
         TcpFlows tcp_flows;
@@ -131,7 +135,6 @@ struct TunRelay::Impl
         bool tun_lost = false;
         int tun_fd = -1;
         std::set<int> erased_fds;
-        std::mt19937 isn_generator {std::random_device {}()};
 
         void notify(ArrUByteView data, Direction dir);
         void write_tun();
@@ -318,12 +321,18 @@ void TunRelay::Impl::tcp_open(const TcpPacket & packet, Timestamp now)
 {
     const FlowKey & key = packet.key;
     const TcpSegment & segment = packet.segment;
+    if (tcp_flows.size() >= max_flows)
+    {
+        this->send_reset(key, 0, segment.seq + 1);
+        return;
+    }
     TcpFlow flow;
     flow.client_next = segment.seq + 1;
     flow.client_window = segment.window;
     if (segment.mss != 0)
         flow.client_mss = std::min<uint16_t>(segment.mss, this->relay_mss(key));
-    flow.send_unacked = static_cast<uint32_t>(isn_generator());
+    // rfc6528: the ISN must be unpredictable per connection
+    flow.send_unacked = std::random_device {}();
     flow.send_next = flow.send_unacked + 1;
     flow.last_activity = now;
 
@@ -423,7 +432,9 @@ void TunRelay::Impl::tcp_from_tun(const TcpPacket & packet, Timestamp now)
     }
 
     TcpFlow & flow = it->second;
-    flow.last_activity = now;
+    // the syn an app retransmits must not push back the connect timeout
+    if (flow.state != TcpState::connecting)
+        flow.last_activity = now;
     if (segment.flags & tcp_rst)
     {
         this->erase_tcp(it);
@@ -568,6 +579,12 @@ void TunRelay::Impl::udp_from_tun(const UdpDatagram & datagram, Timestamp now)
     auto it = udp_flows.find(datagram.key);
     if (it == udp_flows.end())
     {
+        if (udp_flows.size() >= max_flows)
+        {
+            this->erase_udp(std::ranges::min_element(udp_flows, {}, [](const UdpFlows::value_type & entry) {
+                return entry.second.last_activity;
+            }));
+        }
         UdpFlow flow;
         if (!open_flow_socket(flow.socket, datagram.key, SOCK_DGRAM, IPPROTO_UDP))
             return;
@@ -647,7 +664,8 @@ void TunRelay::Impl::sweep(Timestamp now)
     {
         auto current = it++;
         TcpFlow & flow = current->second;
-        if (now - flow.last_activity >= tcp_timeout)
+        const Duration timeout = flow.state == TcpState::connecting ? connect_timeout : tcp_timeout;
+        if (now - flow.last_activity >= timeout)
             this->reset_tcp(current);
         else if (flow.retransmit_armed && now >= flow.retransmit_at)
             this->tcp_retransmit(current, now);
@@ -704,6 +722,22 @@ bool TunRelay::set_retransmit_timeout(Duration timeout)
     if (this->is_running() || timeout <= Duration(0))
         return false;
     _impl->retransmit_timeout = timeout;
+    return true;
+}
+
+bool TunRelay::set_connect_timeout(Duration timeout)
+{
+    if (this->is_running() || timeout <= Duration(0))
+        return false;
+    _impl->connect_timeout = timeout;
+    return true;
+}
+
+bool TunRelay::set_max_flows(size_t max_flows)
+{
+    if (this->is_running() || max_flows == 0)
+        return false;
+    _impl->max_flows = max_flows;
     return true;
 }
 
