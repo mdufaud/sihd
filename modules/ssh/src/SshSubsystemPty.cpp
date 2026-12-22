@@ -4,6 +4,7 @@
 #include <sihd/util/Array.hpp>
 #include <sihd/util/Logger.hpp>
 
+#include "channel_input.hpp"
 #include "channel_output.hpp"
 
 using namespace sihd::util;
@@ -121,6 +122,11 @@ void SshSubsystemPty::drain_pending_input()
         _eof_pending = false;
         _pty->send_eof();
     }
+}
+
+bool SshSubsystemPty::accepts_data() const
+{
+    return _pending_in.size() < max_pending_input;
 }
 
 int SshSubsystemPty::on_data(const void *data, size_t len)

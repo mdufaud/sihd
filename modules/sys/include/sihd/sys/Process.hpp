@@ -95,6 +95,8 @@ class Process: public sihd::util::IHandler<Poll *>,
         bool stdin_from_file(const std::string & path);
         Process & stdin_from(FileDescType fd);
         Process & stdin_close_after_exec(bool activate);
+        // bytes given to stdin_from that the pipe has not taken yet
+        size_t stdin_pending() const;
 
         Process & stdout_close();
         Process & stdout_to(std::function<void(std::string_view)> fun);

@@ -11,8 +11,11 @@
 #include <sihd/sys/File.hpp>
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/Result.hpp>
+#include <sihd/util/build.hpp>
 #include <sihd/util/fmt.hpp>
+#include <sihd/util/str.hpp>
 
+#include "SessionMember.hpp"
 #include "ssh_error.hpp"
 
 #ifndef SIHD_SSH_SFTP_BUFSIZE
@@ -62,6 +65,11 @@ struct SftpAttributeDeleter
 
 using SftpAttributePtr = std::unique_ptr<sftp_attributes_struct, SftpAttributeDeleter>;
 
+Error not_open_error()
+{
+    return Error(not_initialized, "sftp session is not open");
+}
+
 } // namespace
 
 SIHD_LOGGER;
@@ -70,11 +78,22 @@ struct Sftp::Impl
 {
         ssh_session_struct *ssh_session_ptr {nullptr};
         sftp_session_struct *sftp_session_ptr {nullptr};
+        SessionMember session_member;
+
+        explicit Impl(Sftp *sftp):
+            session_member([this, sftp](SessionEnd end) {
+                sftp->close();
+                if (end == SessionEnd::freed)
+                    ssh_session_ptr = nullptr;
+            })
+        {
+        }
 };
 
-Sftp::Sftp(void *session): _impl_ptr(std::make_unique<Impl>())
+Sftp::Sftp(void *session): _impl_ptr(std::make_unique<Impl>(this))
 {
     _impl_ptr->ssh_session_ptr = static_cast<ssh_session_struct *>(session);
+    _impl_ptr->session_member.join(_impl_ptr->ssh_session_ptr);
     SIHD_UNEXPECTED_LOG(utils::init());
 }
 
@@ -86,6 +105,9 @@ Sftp::~Sftp()
 
 Result<void> Sftp::open()
 {
+    this->close();
+    if (_impl_ptr->ssh_session_ptr == nullptr)
+        return std::unexpected(Error(not_initialized, "no ssh session"));
     _impl_ptr->sftp_session_ptr = sftp_new(_impl_ptr->ssh_session_ptr);
     if (_impl_ptr->sftp_session_ptr == nullptr)
     {
@@ -120,6 +142,8 @@ void Sftp::close()
 
 Result<void> Sftp::send_file(const std::string & local_path, const std::string & remote_path, mode_t mode)
 {
+    if (!this->is_open())
+        return std::unexpected(not_open_error());
     sihd::sys::File local_file(local_path, "rb");
     if (local_file.is_open() == false)
         return std::unexpected(Error(io_error, "could not open local file '{}'", local_path));
@@ -153,11 +177,19 @@ Result<void> Sftp::send_file(const std::string & local_path, const std::string &
                                          sftp_error_str(_impl_ptr->sftp_session_ptr)));
         }
     }
+    // the server can report a full disk at the close only
+    if (sftp_close(remote_file.release()) != SSH_NO_ERROR)
+        return std::unexpected(Error(_impl_ptr->sftp_session_ptr,
+                                     "could not close remote file '{}': {}",
+                                     remote_path,
+                                     sftp_error_str(_impl_ptr->sftp_session_ptr)));
     return {};
 }
 
 Result<void> Sftp::get_file(const std::string & remote_path, const std::string & local_path)
 {
+    if (!this->is_open())
+        return std::unexpected(not_open_error());
     const int flags = O_RDONLY;
     SftpFilePtr remote_file(sftp_open(_impl_ptr->sftp_session_ptr, remote_path.c_str(), flags, 0));
     if (remote_file.get() == nullptr)
@@ -196,11 +228,13 @@ Result<void> Sftp::get_file(const std::string & remote_path, const std::string &
                                          nread));
         }
     }
-    return {};
+    return local_file.close();
 }
 
 Result<void> Sftp::mkdir(ZStringView path, mode_t mode)
 {
+    if (!this->is_open())
+        return std::unexpected(not_open_error());
     if (sftp_mkdir(_impl_ptr->sftp_session_ptr, path.c_str(), mode) == SSH_FX_OK)
         return {};
     return std::unexpected(Error(_impl_ptr->sftp_session_ptr,
@@ -211,6 +245,8 @@ Result<void> Sftp::mkdir(ZStringView path, mode_t mode)
 
 Result<void> Sftp::symlink(ZStringView from, ZStringView to)
 {
+    if (!this->is_open())
+        return std::unexpected(not_open_error());
     if (sftp_symlink(_impl_ptr->sftp_session_ptr, from.c_str(), to.c_str()) == SSH_FX_OK)
         return {};
     return std::unexpected(Error(_impl_ptr->sftp_session_ptr,
@@ -241,6 +277,8 @@ Result<std::vector<std::string>> Sftp::list_dir_filenames(ZStringView path)
 
 Result<std::vector<SftpAttribute>> Sftp::list_dir(ZStringView path)
 {
+    if (!this->is_open())
+        return std::unexpected(not_open_error());
     std::vector<SftpAttribute> list;
     SftpDirPtr dir(sftp_opendir(_impl_ptr->sftp_session_ptr, path.c_str()));
     if (dir.get() == nullptr)
@@ -257,6 +295,12 @@ Result<std::vector<SftpAttribute>> Sftp::list_dir(ZStringView path)
             break;
         if (attr->name == nullptr || strcmp(attr->name, ".") == 0 || strcmp(attr->name, "..") == 0)
             continue;
+        // a name is one component: a caller that joins it to a local path would leave its directory
+        if (strpbrk(attr->name, build::is_windows ? "/\\" : "/") != nullptr)
+        {
+            SIHD_LOG(warning, "Sftp: ignored the invalid file name '{}'", str::escape_control(attr->name));
+            continue;
+        }
         list.emplace_back(attr->name, attr->type, attr->size);
     }
     if (sftp_dir_eof(dir.get()) != 1)
@@ -271,6 +315,8 @@ Result<std::vector<SftpAttribute>> Sftp::list_dir(ZStringView path)
 
 Result<std::string> Sftp::readlink(ZStringView path)
 {
+    if (!this->is_open())
+        return std::unexpected(not_open_error());
     char *ret = sftp_readlink(_impl_ptr->sftp_session_ptr, path.c_str());
     if (ret == nullptr)
     {
@@ -286,6 +332,8 @@ Result<std::string> Sftp::readlink(ZStringView path)
 
 Result<void> Sftp::rename(ZStringView from, ZStringView to)
 {
+    if (!this->is_open())
+        return std::unexpected(not_open_error());
     if (sftp_rename(_impl_ptr->sftp_session_ptr, from.c_str(), to.c_str()) == SSH_FX_OK)
         return {};
     return std::unexpected(Error(_impl_ptr->sftp_session_ptr,
@@ -297,6 +345,8 @@ Result<void> Sftp::rename(ZStringView from, ZStringView to)
 
 Result<void> Sftp::rm(ZStringView path)
 {
+    if (!this->is_open())
+        return std::unexpected(not_open_error());
     if (sftp_unlink(_impl_ptr->sftp_session_ptr, path.c_str()) == SSH_FX_OK)
         return {};
     return std::unexpected(Error(_impl_ptr->sftp_session_ptr,
@@ -307,6 +357,8 @@ Result<void> Sftp::rm(ZStringView path)
 
 Result<void> Sftp::rmdir(ZStringView path)
 {
+    if (!this->is_open())
+        return std::unexpected(not_open_error());
     if (sftp_rmdir(_impl_ptr->sftp_session_ptr, path.c_str()) == SSH_FX_OK)
         return {};
     return std::unexpected(Error(_impl_ptr->sftp_session_ptr,
@@ -317,6 +369,8 @@ Result<void> Sftp::rmdir(ZStringView path)
 
 Result<void> Sftp::chmod(ZStringView path, mode_t mode)
 {
+    if (!this->is_open())
+        return std::unexpected(not_open_error());
     if (sftp_chmod(_impl_ptr->sftp_session_ptr, path.c_str(), mode) == SSH_FX_OK)
         return {};
     return std::unexpected(Error(_impl_ptr->sftp_session_ptr,
@@ -328,6 +382,8 @@ Result<void> Sftp::chmod(ZStringView path, mode_t mode)
 
 Result<void> Sftp::chown(ZStringView path, uid_t owner, gid_t group)
 {
+    if (!this->is_open())
+        return std::unexpected(not_open_error());
     if (sftp_chown(_impl_ptr->sftp_session_ptr, path.c_str(), owner, group) == SSH_FX_OK)
         return {};
     return std::unexpected(Error(_impl_ptr->sftp_session_ptr,
@@ -340,12 +396,16 @@ Result<void> Sftp::chown(ZStringView path, uid_t owner, gid_t group)
 
 int Sftp::version()
 {
+    if (!this->is_open())
+        return -1;
     return sftp_server_version(_impl_ptr->sftp_session_ptr);
 }
 
 std::vector<SftpExtension> Sftp::extensions()
 {
     std::vector<SftpExtension> ret;
+    if (!this->is_open())
+        return ret;
     int extensions_nb = sftp_extensions_get_count(_impl_ptr->sftp_session_ptr);
     int i = 0;
     while (i < extensions_nb)

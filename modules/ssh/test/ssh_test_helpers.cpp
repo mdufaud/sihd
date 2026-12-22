@@ -38,16 +38,24 @@ std::string big_endian(T value)
 
 } // namespace
 
+bool connect_without_auth(const SshServerHelper & server, sihd::ssh::SshSession & session, const char *user)
+{
+    // process_config=false: ignore ~/.ssh/config (proxy) for localhost tests
+    if (SIHD_UNEXPECTED_LOG(session.fast_connect({.user = user,
+                                                  .host = "127.0.0.1",
+                                                  .port = server.port,
+                                                  .process_config = false,
+                                                  .accept_unknown_host = true})))
+        return false;
+    return session.connected();
+}
+
 bool connect_to_test_server(const SshServerHelper & server,
                             sihd::ssh::SshSession & session,
                             const char *user,
                             const char *password)
 {
-    // process_config=false: ignore ~/.ssh/config (proxy) for localhost tests
-    if (SIHD_UNEXPECTED_LOG(
-            session.fast_connect({.user = user, .host = "127.0.0.1", .port = server.port, .process_config = false})))
-        return false;
-    if (!session.connected())
+    if (!connect_without_auth(server, session, user))
         return false;
     auto auth = session.auth_password(password);
     return auth.success();
@@ -77,6 +85,19 @@ bool SftpPacketClient::open()
         return false;
     auto version = this->receive();
     return version.has_value() && version->type == SSH_FXP_VERSION;
+}
+
+bool SftpPacketClient::send_request(uint8_t type, const std::string & payload)
+{
+    return this->send(type, u32(_next_id++) + payload);
+}
+
+std::optional<SftpPacketClient::Packet> SftpPacketClient::receive_reply()
+{
+    auto packet = this->receive();
+    if (packet.has_value())
+        packet->body.erase(0, 4);
+    return packet;
 }
 
 std::optional<SftpPacketClient::Packet> SftpPacketClient::request(uint8_t type, const std::string & payload)

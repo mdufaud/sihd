@@ -10,7 +10,11 @@
 #include "sihd/ssh/utils.hpp"
 
 #if !defined(__SIHD_WINDOWS__)
+# include <fcntl.h>
 # include <unistd.h>
+#else
+# include <io.h>
+# include <sys/utime.h>
 #endif
 
 #include <algorithm>
@@ -81,6 +85,11 @@ size_t complete_packets(const uint8_t *data, size_t len)
 constexpr uint32_t max_read_length = 256 * 1024 - 1024;
 // a whole directory in one NAME packet outgrows the 256 KiB an OpenSSH client accepts
 constexpr size_t max_readdir_entries = 100;
+constexpr size_t max_open_handles = 256;
+// type, id, lengths and attributes around the names or the data of a reply
+constexpr size_t reply_overhead = 128;
+// the setuid, setgid and sticky bits stay with the owner of the server
+constexpr uint32_t client_mode_mask = 0777;
 
 constexpr std::array<std::pair<mode_t, char>, 9> permission_bits {{
     {S_IRUSR, 'r'},
@@ -114,6 +123,58 @@ int stat_file(const std::string & path, FileStat & st, bool follow_links)
 }
 
 #endif
+
+// by descriptor when there is one: a renamed file is still the one the client opened
+struct AttributesTarget
+{
+        std::string path;
+        int fd = -1;
+};
+
+int set_mode(const AttributesTarget & target, uint32_t mode)
+{
+#if !defined(__SIHD_WINDOWS__)
+    if (target.fd >= 0)
+        return ::fchmod(target.fd, mode);
+#endif
+    return ::chmod(target.path.c_str(), static_cast<mode_t>(mode));
+}
+
+int set_owner([[maybe_unused]] const AttributesTarget & target,
+              [[maybe_unused]] uint32_t uid,
+              [[maybe_unused]] uint32_t gid)
+{
+#if !defined(__SIHD_WINDOWS__)
+    return target.fd >= 0 ? ::fchown(target.fd, uid, gid) : ::chown(target.path.c_str(), uid, gid);
+#else
+    return 0;
+#endif
+}
+
+int set_times(const AttributesTarget & target, uint32_t access_time, uint32_t modification_time)
+{
+#if !defined(__SIHD_WINDOWS__)
+    const struct timespec times[2] = {{static_cast<time_t>(access_time), 0},
+                                      {static_cast<time_t>(modification_time), 0}};
+    return target.fd >= 0 ? ::futimens(target.fd, times) : ::utimensat(AT_FDCWD, target.path.c_str(), times, 0);
+#else
+    struct __utimbuf64 times = {access_time, modification_time};
+    return target.fd >= 0 ? ::_futime64(target.fd, &times) : ::_utime64(target.path.c_str(), &times);
+#endif
+}
+
+Result<void> set_size(const AttributesTarget & target, uint64_t size)
+{
+#if !defined(__SIHD_WINDOWS__)
+    if (target.fd >= 0)
+    {
+        if (::ftruncate(target.fd, static_cast<off_t>(size)) == 0)
+            return {};
+        return std::unexpected(Error::from_errno("could not truncate '{}'", target.path));
+    }
+#endif
+    return fs::truncate(target.path, static_cast<int64_t>(size));
+}
 
 SshSubsystemSftp::SftpAttributes attributes_from_stat(const std::string & name, const FileStat & st)
 {
@@ -159,6 +220,22 @@ SshSubsystemSftp::SftpAttributes attributes_from_stat(const std::string & name, 
 
 } // namespace
 
+// a file, or the listing of a directory
+struct OpenHandle
+{
+        std::string path;
+        File file;
+        std::vector<std::string> children;
+        size_t position = 0;
+
+        bool is_file() const { return file.is_open(); }
+};
+
+struct ClientMessageFree
+{
+        void operator()(sftp_client_message_struct *message) const { sftp_client_message_free(message); }
+};
+
 struct SshSubsystemSftp::Impl
 {
         SshChannel *channel = nullptr;
@@ -167,10 +244,12 @@ struct SshSubsystemSftp::Impl
         bool initialized = false;
         bool closed = false;
         std::string root_path;
+        bool allow_chown = false;
         uint64_t next_handle_id = 1;
-        std::map<std::string, std::string> handle_to_path;
-        std::map<std::string, sihd::sys::File> handle_to_file;
-        std::map<std::string, size_t> dir_positions;
+        std::map<std::string, OpenHandle> handles;
+        // its reply is larger than the window the client left
+        std::unique_ptr<sftp_client_message_struct, ClientMessageFree> waiting_message;
+        size_t largest_window = 0;
         // sftp_get_client_message spins until a whole packet arrived: only complete ones are read
         size_t ready_packets = 0;
 
@@ -195,11 +274,21 @@ struct SshSubsystemSftp::Impl
         void handle_readlink(sftp_client_message_struct *msg);
         void handle_symlink(sftp_client_message_struct *msg);
 
+        // bytes a reply can take: half of the largest window seen, a client opens it again by halves
+        size_t max_reply_size() const;
+        size_t reply_size(sftp_client_message_struct *msg) const;
+        bool has_room_for_reply(sftp_client_message_struct *msg);
+
+        OpenHandle *find_handle(sftp_client_message_struct *msg);
+        void reply_new_handle(sftp_client_message_struct *msg, OpenHandle && opened);
+
         Result<std::string> resolve_path(const std::string & path);
         Result<std::string> resolve_entry_path(const std::string & path);
         bool reply_if_refused(sftp_client_message_struct *msg, const Result<std::string> & resolved);
         std::string generate_handle();
         void reply_status(sftp_client_message_struct *msg, uint32_t status, const std::string & message = "");
+        // the client gets the status alone: the message names paths of the host
+        void reply_error(sftp_client_message_struct *msg, const Error & error);
 };
 
 SshSubsystemSftp::StatResult SshSubsystemSftp::StatResult::ok(const SftpAttributes & attrs)
@@ -327,9 +416,17 @@ bool SshSubsystemSftp::forward_output()
 {
     if (!_impl_ptr->running || !_impl_ptr->sftp)
         return false;
-    const bool ready = _impl_ptr->ready_packets > 0;
-    while (_impl_ptr->ready_packets > 0)
+    const bool ready = _impl_ptr->waiting_message != nullptr || _impl_ptr->ready_packets > 0;
+    while (_impl_ptr->waiting_message != nullptr || _impl_ptr->ready_packets > 0)
     {
+        if (_impl_ptr->waiting_message != nullptr)
+        {
+            if (!_impl_ptr->has_room_for_reply(_impl_ptr->waiting_message.get()))
+                return false;
+            _impl_ptr->handle_message(_impl_ptr->waiting_message.get());
+            _impl_ptr->waiting_message.reset();
+            continue;
+        }
         // a reply can show the data callback the buffer again: it recounts what is left
         --_impl_ptr->ready_packets;
         if (!_impl_ptr->initialized)
@@ -346,10 +443,42 @@ bool SshSubsystemSftp::forward_output()
             _impl_ptr->running = false;
             return false;
         }
-        _impl_ptr->handle_message(msg);
-        sftp_client_message_free(msg);
+        _impl_ptr->waiting_message.reset(msg);
     }
     return ready;
+}
+
+size_t SshSubsystemSftp::Impl::max_reply_size() const
+{
+    return largest_window / 2;
+}
+
+size_t SshSubsystemSftp::Impl::reply_size(sftp_client_message_struct *msg) const
+{
+    size_t size = reply_overhead;
+    switch (sftp_client_message_get_type(msg))
+    {
+        case SSH_FXP_READ:
+            size += std::min(msg->len, max_read_length);
+            break;
+        case SSH_FXP_READDIR:
+        case SSH_FXP_REALPATH:
+        case SSH_FXP_READLINK:
+            // the name twice, as a path then as a line of ls
+            size += 2 * PATH_MAX;
+            break;
+        default:
+            break;
+    }
+    return std::min(size, this->max_reply_size());
+}
+
+// the session never blocks: libssh cuts a reply at the end of the window and drops the rest
+bool SshSubsystemSftp::Impl::has_room_for_reply(sftp_client_message_struct *msg)
+{
+    const size_t window = ssh_channel_window_size(static_cast<ssh_channel>(channel->channel()));
+    largest_window = std::max(largest_window, window);
+    return window >= this->reply_size(msg);
 }
 
 void SshSubsystemSftp::set_root_path(std::string_view path)
@@ -357,6 +486,11 @@ void SshSubsystemSftp::set_root_path(std::string_view path)
     _impl_ptr->root_path = path;
     if (!_impl_ptr->root_path.empty() && _impl_ptr->root_path.back() != '/')
         _impl_ptr->root_path += '/';
+}
+
+void SshSubsystemSftp::set_allow_chown(bool active)
+{
+    _impl_ptr->allow_chown = active;
 }
 
 bool SshSubsystemSftp::on_start(SshChannel *channel, bool has_pty, [[maybe_unused]] const WinSize & winsize)
@@ -510,9 +644,8 @@ int SshSubsystemSftp::on_close()
 
     SIHD_LOG(debug, "SshSubsystemSftp: closing");
 
-    _impl_ptr->handle_to_file.clear();
-    _impl_ptr->handle_to_path.clear();
-    _impl_ptr->dir_positions.clear();
+    _impl_ptr->waiting_message.reset();
+    _impl_ptr->handles.clear();
 
     // Close the SSH channel ourselves since we manage channel I/O
     // Note: Do this BEFORE sftp_free() since sftp_free may invalidate the channel
@@ -538,7 +671,7 @@ void SshSubsystemSftp::Impl::handle_realpath(sftp_client_message_struct *msg)
     const char *filename = sftp_client_message_get_filename(msg);
     std::string path = filename ? filename : "/";
 
-    SIHD_LOG(debug, "SshSubsystemSftp: REALPATH '{}'", path);
+    SIHD_LOG(debug, "SshSubsystemSftp: REALPATH '{}'", str::escape_control(path));
 
     std::string resolved;
     if (path.empty() || path == ".")
@@ -600,7 +733,7 @@ void SshSubsystemSftp::Impl::handle_stat(sftp_client_message_struct *msg, bool f
     const char *filename = sftp_client_message_get_filename(msg);
     std::string path = filename ? filename : "";
 
-    SIHD_LOG(debug, "SshSubsystemSftp: {} '{}'", follow_links ? "STAT" : "LSTAT", path);
+    SIHD_LOG(debug, "SshSubsystemSftp: {} '{}'", follow_links ? "STAT" : "LSTAT", str::escape_control(path));
 
     // windows has no links and the jail root no last component: nothing to keep unfollowed
     const bool names_root = sihd::sys::fs::normalize("/" + path) == "/";
@@ -613,8 +746,7 @@ void SshSubsystemSftp::Impl::handle_stat(sftp_client_message_struct *msg, bool f
 
     if (rc < 0)
     {
-        auto err = Error::from_errno("could not stat '{}'", *resolved);
-        reply_status(msg, sftp_status_from_error(err), err.message);
+        reply_error(msg, Error::from_errno("could not stat '{}'", *resolved));
         return;
     }
 
@@ -636,52 +768,30 @@ void SshSubsystemSftp::Impl::handle_opendir(sftp_client_message_struct *msg)
     const char *filename = sftp_client_message_get_filename(msg);
     std::string path = filename ? filename : "";
 
-    SIHD_LOG(debug, "SshSubsystemSftp: OPENDIR '{}'", path);
+    SIHD_LOG(debug, "SshSubsystemSftp: OPENDIR '{}'", str::escape_control(path));
 
     const auto resolved = resolve_path(path);
     if (reply_if_refused(msg, resolved))
         return;
     if (!sihd::sys::fs::is_dir(*resolved))
     {
-        reply_status(msg, SSH_FX_NO_SUCH_FILE, fmt::format("'{}' is not a directory", *resolved));
+        reply_status(msg, SSH_FX_NO_SUCH_FILE, "Not a directory");
         return;
     }
-
-    std::string handle = generate_handle();
-    handle_to_path[handle] = path;
-    dir_positions[handle] = 0;
-
-    ssh_string handle_str = ssh_string_from_char(handle.c_str());
-    if (handle_str)
-    {
-        sftp_reply_handle(msg, handle_str);
-        ssh_string_free(handle_str);
-    }
-    else
-    {
-        reply_status(msg, SSH_FX_FAILURE);
-    }
+    this->reply_new_handle(msg, {.path = path, .file = {}, .children = fs::children(*resolved)});
 }
 
 void SshSubsystemSftp::Impl::handle_readdir(sftp_client_message_struct *msg)
 {
-    ssh_string handle_str = msg->handle;
-    if (!handle_str)
+    OpenHandle *opened = this->find_handle(msg);
+    if (opened == nullptr)
     {
         reply_status(msg, SSH_FX_INVALID_HANDLE);
         return;
     }
 
-    std::string handle = ssh_string_get_char(handle_str);
-    auto it = handle_to_path.find(handle);
-    if (it == handle_to_path.end())
-    {
-        reply_status(msg, SSH_FX_INVALID_HANDLE);
-        return;
-    }
-
-    std::string path = it->second;
-    SIHD_LOG(debug, "SshSubsystemSftp: READDIR '{}'", path);
+    const std::string & path = opened->path;
+    SIHD_LOG(debug, "SshSubsystemSftp: READDIR '{}'", str::escape_control(path));
 
     const auto resolved = resolve_path(path);
     if (reply_if_refused(msg, resolved))
@@ -692,23 +802,29 @@ void SshSubsystemSftp::Impl::handle_readdir(sftp_client_message_struct *msg)
         return;
     }
 
-    // the position counts directory entries read by the previous pages, listed or not
-    const std::vector<std::string> children = sihd::sys::fs::children(*resolved);
-    size_t position = dir_positions[handle];
+    const size_t max_size = std::min<size_t>(this->max_reply_size(),
+                                             ssh_channel_window_size(static_cast<ssh_channel>(channel->channel())));
+    size_t size = reply_overhead;
     std::vector<SftpAttributes> entries;
-    while (entries.size() < max_readdir_entries && position < children.size())
+    while (entries.size() < max_readdir_entries && opened->position < opened->children.size())
     {
-        std::string name = children[position++];
+        std::string name = opened->children[opened->position];
         // children ends a directory with a separator
         if (name.ends_with(sihd::sys::fs::sep()))
             name.pop_back();
         FileStat st;
         if (stat_file(sihd::sys::fs::combine(*resolved, name), st, false) == 0)
         {
-            entries.push_back(attributes_from_stat(name, st));
+            SftpAttributes attributes = attributes_from_stat(name, st);
+            const size_t entry_size = reply_overhead + attributes.name.size() + attributes.longname.size();
+            // the next page starts with the entry this one has no room for
+            if (!entries.empty() && size + entry_size > max_size)
+                break;
+            size += entry_size;
+            entries.push_back(std::move(attributes));
         }
+        ++opened->position;
     }
-    dir_positions[handle] = position;
 
     if (entries.empty())
     {
@@ -731,25 +847,20 @@ void SshSubsystemSftp::Impl::handle_readdir(sftp_client_message_struct *msg)
 
 void SshSubsystemSftp::Impl::handle_close(sftp_client_message_struct *msg)
 {
-    ssh_string handle_str = msg->handle;
-    if (!handle_str)
+    const std::string handle = msg->handle != nullptr ? ssh_string_get_char(msg->handle) : "";
+    SIHD_LOG(debug, "SshSubsystemSftp: CLOSE handle={}", handle);
+
+    auto closing = handles.extract(handle);
+    if (closing.empty())
     {
         reply_status(msg, SSH_FX_INVALID_HANDLE);
         return;
     }
-
-    std::string handle = ssh_string_get_char(handle_str);
-    SIHD_LOG(debug, "SshSubsystemSftp: CLOSE handle={}", handle);
-
-    auto fd_it = handle_to_file.find(handle);
-    if (fd_it != handle_to_file.end())
+    if (auto closed = closing.mapped().file.close(); !closed)
     {
-        handle_to_file.erase(fd_it);
+        reply_error(msg, closed.error());
+        return;
     }
-
-    handle_to_path.erase(handle);
-    dir_positions.erase(handle);
-
     reply_status(msg, SSH_FX_OK);
 }
 
@@ -758,9 +869,10 @@ void SshSubsystemSftp::Impl::handle_mkdir(sftp_client_message_struct *msg)
     const char *filename = sftp_client_message_get_filename(msg);
     std::string path = filename ? filename : "";
     sftp_attributes attrs = msg->attr;
-    uint32_t mode = (attrs && (attrs->flags & SSH_FILEXFER_ATTR_PERMISSIONS)) ? attrs->permissions : 0755;
+    uint32_t mode = (attrs && (attrs->flags & SSH_FILEXFER_ATTR_PERMISSIONS)) ? attrs->permissions & client_mode_mask
+                                                                              : 0755;
 
-    SIHD_LOG(debug, "SshSubsystemSftp: MKDIR '{}' mode={:o}", path, mode);
+    SIHD_LOG(debug, "SshSubsystemSftp: MKDIR '{}' mode={:o}", str::escape_control(path), mode);
 
     const auto resolved = resolve_path(path);
     if (reply_if_refused(msg, resolved))
@@ -768,7 +880,7 @@ void SshSubsystemSftp::Impl::handle_mkdir(sftp_client_message_struct *msg)
     auto res = sihd::sys::fs::make_directory(*resolved, mode);
     if (!res)
     {
-        reply_status(msg, sftp_status_from_error(res.error()), res.error().message);
+        reply_error(msg, res.error());
         return;
     }
 
@@ -780,7 +892,7 @@ void SshSubsystemSftp::Impl::handle_rmdir(sftp_client_message_struct *msg)
     const char *filename = sftp_client_message_get_filename(msg);
     std::string path = filename ? filename : "";
 
-    SIHD_LOG(debug, "SshSubsystemSftp: RMDIR '{}'", path);
+    SIHD_LOG(debug, "SshSubsystemSftp: RMDIR '{}'", str::escape_control(path));
 
     const auto resolved = resolve_entry_path(path);
     if (reply_if_refused(msg, resolved))
@@ -788,7 +900,7 @@ void SshSubsystemSftp::Impl::handle_rmdir(sftp_client_message_struct *msg)
     auto res = sihd::sys::fs::remove_directory(*resolved);
     if (!res)
     {
-        reply_status(msg, sftp_status_from_error(res.error()), res.error().message);
+        reply_error(msg, res.error());
         return;
     }
 
@@ -801,9 +913,10 @@ void SshSubsystemSftp::Impl::handle_open(sftp_client_message_struct *msg)
     std::string path = filename ? filename : "";
     uint32_t flags = sftp_client_message_get_flags(msg);
     sftp_attributes attrs = msg->attr;
-    uint32_t mode = (attrs && (attrs->flags & SSH_FILEXFER_ATTR_PERMISSIONS)) ? attrs->permissions : 0644;
+    uint32_t mode = (attrs && (attrs->flags & SSH_FILEXFER_ATTR_PERMISSIONS)) ? attrs->permissions & client_mode_mask
+                                                                              : 0644;
 
-    SIHD_LOG(debug, "SshSubsystemSftp: OPEN '{}' flags={:#x} mode={:o}", path, flags, mode);
+    SIHD_LOG(debug, "SshSubsystemSftp: OPEN '{}' flags={:#x} mode={:o}", str::escape_control(path), flags, mode);
 
     bool has_read = (flags & SSH_FXF_READ) != 0;
     bool has_write = (flags & SSH_FXF_WRITE) != 0;
@@ -815,6 +928,14 @@ void SshSubsystemSftp::Impl::handle_open(sftp_client_message_struct *msg)
     const auto resolved = resolve_path(path);
     if (reply_if_refused(msg, resolved))
         return;
+    // the open of a fifo waits for its other end and would stop the whole server
+    FileStat st;
+    if (stat_file(*resolved, st, true) == 0 && S_ISFIFO(st.st_mode))
+    {
+        reply_status(msg, SSH_FX_FAILURE, "Not a regular file");
+        return;
+    }
+
     // a request with neither access flag reads, as open(2) O_RDONLY did
     sihd::sys::File file;
     auto opened = file.open(*resolved,
@@ -827,7 +948,7 @@ void SshSubsystemSftp::Impl::handle_open(sftp_client_message_struct *msg)
                              .permissions = mode});
     if (!opened)
     {
-        reply_status(msg, sftp_status_from_error(opened.error()), opened.error().message);
+        reply_error(msg, opened.error());
         return;
     }
 
@@ -835,48 +956,24 @@ void SshSubsystemSftp::Impl::handle_open(sftp_client_message_struct *msg)
     if (has_creat && (attrs && (attrs->flags & SSH_FILEXFER_ATTR_PERMISSIONS)))
         SIHD_UNEXPECTED_LOG(sihd::sys::fs::permission_set(*resolved, mode));
 
-    std::string handle = generate_handle();
-    handle_to_path[handle] = path;
-    handle_to_file.emplace(handle, std::move(file));
-
-    ssh_string handle_str = ssh_string_from_char(handle.c_str());
-    if (handle_str)
-    {
-        sftp_reply_handle(msg, handle_str);
-        ssh_string_free(handle_str);
-    }
-    else
-    {
-        handle_to_file.erase(handle);
-        reply_status(msg, SSH_FX_FAILURE);
-    }
+    this->reply_new_handle(msg, {.path = path, .file = std::move(file), .children = {}});
 }
 
 void SshSubsystemSftp::Impl::handle_read(sftp_client_message_struct *msg)
 {
-    ssh_string handle_str = msg->handle;
-    if (!handle_str)
+    OpenHandle *opened = this->find_handle(msg);
+    if (opened == nullptr || !opened->is_file())
     {
         reply_status(msg, SSH_FX_INVALID_HANDLE);
         return;
     }
 
-    std::string handle = ssh_string_get_char(handle_str);
-    auto fd_it = handle_to_file.find(handle);
-    if (fd_it == handle_to_file.end())
-    {
-        reply_status(msg, SSH_FX_INVALID_HANDLE);
-        return;
-    }
+    const uint64_t offset = msg->offset;
+    const auto len = static_cast<uint32_t>(this->reply_size(msg) - reply_overhead);
+    File & file = opened->file;
+    const std::string & path = opened->path;
 
-    uint64_t offset = msg->offset;
-    uint32_t len = std::min(msg->len, max_read_length);
-    sihd::sys::File & file = fd_it->second;
-
-    auto path_it = handle_to_path.find(handle);
-    std::string path = path_it != handle_to_path.end() ? path_it->second : "";
-
-    SIHD_LOG(debug, "SshSubsystemSftp: READ '{}' offset={} len={}", path, offset, len);
+    SIHD_LOG(debug, "SshSubsystemSftp: READ '{}' offset={} len={}", str::escape_control(path), offset, len);
 
     if (SIHD_UNEXPECTED_LOG(file.seek_begin(static_cast<int64_t>(offset))))
     {
@@ -902,16 +999,8 @@ void SshSubsystemSftp::Impl::handle_read(sftp_client_message_struct *msg)
 
 void SshSubsystemSftp::Impl::handle_write(sftp_client_message_struct *msg)
 {
-    ssh_string handle_str = msg->handle;
-    if (!handle_str)
-    {
-        reply_status(msg, SSH_FX_INVALID_HANDLE);
-        return;
-    }
-
-    std::string handle = ssh_string_get_char(handle_str);
-    auto fd_it = handle_to_file.find(handle);
-    if (fd_it == handle_to_file.end())
+    OpenHandle *opened = this->find_handle(msg);
+    if (opened == nullptr || !opened->is_file())
     {
         reply_status(msg, SSH_FX_INVALID_HANDLE);
         return;
@@ -928,12 +1017,10 @@ void SshSubsystemSftp::Impl::handle_write(sftp_client_message_struct *msg)
     uint64_t offset = msg->offset;
     const char *data = ssh_string_get_char(msg->data);
     uint32_t len = ssh_string_len(msg->data);
-    sihd::sys::File & file = fd_it->second;
+    File & file = opened->file;
+    const std::string & path = opened->path;
 
-    auto path_it = handle_to_path.find(handle);
-    std::string path = path_it != handle_to_path.end() ? path_it->second : "";
-
-    SIHD_LOG(debug, "SshSubsystemSftp: WRITE '{}' offset={} len={}", path, offset, len);
+    SIHD_LOG(debug, "SshSubsystemSftp: WRITE '{}' offset={} len={}", str::escape_control(path), offset, len);
 
     if (SIHD_UNEXPECTED_LOG(file.seek_begin(static_cast<int64_t>(offset))))
     {
@@ -945,8 +1032,14 @@ void SshSubsystemSftp::Impl::handle_write(sftp_client_message_struct *msg)
     if (SIHD_UNEXPECTED_LOG(wrote) || *wrote != len)
     {
         if (wrote)
-            SIHD_LOG(error, "SshSubsystemSftp: WRITE '{}' short write: {}/{}", path, *wrote, len);
+            SIHD_LOG(error, "SshSubsystemSftp: WRITE '{}' short write: {}/{}", str::escape_control(path), *wrote, len);
         reply_status(msg, SSH_FX_FAILURE);
+        return;
+    }
+    // the reply promises the data reached the system, and another handle can read it
+    if (auto flushed = file.flush(); !flushed)
+    {
+        reply_error(msg, flushed.error());
         return;
     }
 
@@ -958,7 +1051,7 @@ void SshSubsystemSftp::Impl::handle_remove(sftp_client_message_struct *msg)
     const char *filename = sftp_client_message_get_filename(msg);
     std::string path = filename ? filename : "";
 
-    SIHD_LOG(debug, "SshSubsystemSftp: REMOVE '{}'", path);
+    SIHD_LOG(debug, "SshSubsystemSftp: REMOVE '{}'", str::escape_control(path));
 
     const auto resolved = resolve_entry_path(path);
     if (reply_if_refused(msg, resolved))
@@ -966,7 +1059,7 @@ void SshSubsystemSftp::Impl::handle_remove(sftp_client_message_struct *msg)
     auto res = sihd::sys::fs::remove_file(*resolved);
     if (!res)
     {
-        reply_status(msg, sftp_status_from_error(res.error()), res.error().message);
+        reply_error(msg, res.error());
         return;
     }
 
@@ -980,7 +1073,7 @@ void SshSubsystemSftp::Impl::handle_rename(sftp_client_message_struct *msg)
     std::string from = filename ? filename : "";
     std::string to = data ? data : "";
 
-    SIHD_LOG(debug, "SshSubsystemSftp: RENAME '{}' -> '{}'", from, to);
+    SIHD_LOG(debug, "SshSubsystemSftp: RENAME '{}' -> '{}'", str::escape_control(from), str::escape_control(to));
 
     const auto resolved_from = resolve_entry_path(from);
     if (reply_if_refused(msg, resolved_from))
@@ -991,7 +1084,7 @@ void SshSubsystemSftp::Impl::handle_rename(sftp_client_message_struct *msg)
     auto res = sihd::sys::fs::rename(*resolved_from, *resolved_to);
     if (!res)
     {
-        reply_status(msg, sftp_status_from_error(res.error()), res.error().message);
+        reply_error(msg, res.error());
         return;
     }
 
@@ -1009,23 +1102,26 @@ void SshSubsystemSftp::Impl::handle_extended(sftp_client_message_struct *msg)
         this->handle_rename(msg);
         return;
     }
-    SIHD_LOG(warning, "SshSubsystemSftp: unsupported extension '{}'", name);
+    SIHD_LOG(warning, "SshSubsystemSftp: unsupported extension '{}'", str::escape_control(name));
     this->reply_status(msg, SSH_FX_OP_UNSUPPORTED, "Operation not supported");
 }
 
 void SshSubsystemSftp::Impl::handle_setstat(sftp_client_message_struct *msg)
 {
     std::string path;
+    AttributesTarget target;
     if (sftp_client_message_get_type(msg) == SSH_FXP_FSETSTAT)
     {
         // a handle, not a filename: an empty path would resolve to the jail root
-        auto path_it = msg->handle ? handle_to_path.find(ssh_string_get_char(msg->handle)) : handle_to_path.end();
-        if (path_it == handle_to_path.end())
+        OpenHandle *opened = this->find_handle(msg);
+        if (opened == nullptr)
         {
             reply_status(msg, SSH_FX_INVALID_HANDLE);
             return;
         }
-        path = path_it->second;
+        path = opened->path;
+        if (opened->is_file())
+            target.fd = opened->file.fd();
     }
     else
     {
@@ -1034,7 +1130,7 @@ void SshSubsystemSftp::Impl::handle_setstat(sftp_client_message_struct *msg)
     }
     sftp_attributes attrs = msg->attr;
 
-    SIHD_LOG(debug, "SshSubsystemSftp: SETSTAT '{}'", path);
+    SIHD_LOG(debug, "SshSubsystemSftp: SETSTAT '{}'", str::escape_control(path));
 
     if (!attrs)
     {
@@ -1045,34 +1141,33 @@ void SshSubsystemSftp::Impl::handle_setstat(sftp_client_message_struct *msg)
     const auto resolved = resolve_path(path);
     if (reply_if_refused(msg, resolved))
         return;
+    target.path = *resolved;
 
-    if (attrs->flags & SSH_FILEXFER_ATTR_PERMISSIONS)
+    // refused before any other change
+    if ((attrs->flags & SSH_FILEXFER_ATTR_UIDGID) && !allow_chown)
     {
-        if (auto res = sihd::sys::fs::permission_set(*resolved, attrs->permissions); !res)
-        {
-            reply_status(msg, sftp_status_from_error(res.error()), res.error().message);
-            return;
-        }
-    }
-
-    if (attrs->flags & SSH_FILEXFER_ATTR_UIDGID)
-    {
-#if !defined(__SIHD_WINDOWS__)
-        if (chown(resolved->c_str(), attrs->uid, attrs->gid) < 0)
-        {
-            reply_status(msg, SSH_FX_PERMISSION_DENIED);
-            return;
-        }
-#endif
+        reply_status(msg, SSH_FX_PERMISSION_DENIED);
+        return;
     }
 
     if (attrs->flags & SSH_FILEXFER_ATTR_SIZE)
     {
-        if (auto res = sihd::sys::fs::truncate(*resolved, attrs->size); !res)
+        if (auto res = set_size(target, attrs->size); !res)
         {
-            reply_status(msg, sftp_status_from_error(res.error()), res.error().message);
+            reply_error(msg, res.error());
             return;
         }
+    }
+
+    const bool failed = ((attrs->flags & SSH_FILEXFER_ATTR_PERMISSIONS)
+                         && set_mode(target, attrs->permissions & client_mode_mask) != 0)
+                        || ((attrs->flags & SSH_FILEXFER_ATTR_UIDGID) && set_owner(target, attrs->uid, attrs->gid) != 0)
+                        || ((attrs->flags & SSH_FILEXFER_ATTR_ACMODTIME)
+                            && set_times(target, attrs->atime, attrs->mtime) != 0);
+    if (failed)
+    {
+        reply_error(msg, Error::from_errno("could not set the attributes of '{}'", target.path));
+        return;
     }
 
     reply_status(msg, SSH_FX_OK);
@@ -1083,7 +1178,7 @@ void SshSubsystemSftp::Impl::handle_readlink(sftp_client_message_struct *msg)
     const char *filename = sftp_client_message_get_filename(msg);
     std::string path = filename ? filename : "";
 
-    SIHD_LOG(debug, "SshSubsystemSftp: READLINK '{}'", path);
+    SIHD_LOG(debug, "SshSubsystemSftp: READLINK '{}'", str::escape_control(path));
 
 #if defined(__SIHD_WINDOWS__)
     (void)path;
@@ -1122,7 +1217,7 @@ void SshSubsystemSftp::Impl::handle_symlink(sftp_client_message_struct *msg)
     std::string target = filename ? filename : "";
     std::string link = data ? data : "";
 
-    SIHD_LOG(debug, "SshSubsystemSftp: SYMLINK '{}' -> '{}'", link, target);
+    SIHD_LOG(debug, "SshSubsystemSftp: SYMLINK '{}' -> '{}'", str::escape_control(link), str::escape_control(target));
 
 #if defined(__SIHD_WINDOWS__)
     (void)target;
@@ -1178,8 +1273,36 @@ bool SshSubsystemSftp::Impl::reply_if_refused(sftp_client_message_struct *msg, c
 {
     if (resolved)
         return false;
-    reply_status(msg, sftp_status_from_error(resolved.error()), resolved.error().message);
+    reply_error(msg, resolved.error());
     return true;
+}
+
+OpenHandle *SshSubsystemSftp::Impl::find_handle(sftp_client_message_struct *msg)
+{
+    if (msg->handle == nullptr)
+        return nullptr;
+    auto it = handles.find(ssh_string_get_char(msg->handle));
+    return it != handles.end() ? &it->second : nullptr;
+}
+
+void SshSubsystemSftp::Impl::reply_new_handle(sftp_client_message_struct *msg, OpenHandle && opened)
+{
+    if (handles.size() >= max_open_handles)
+    {
+        reply_status(msg, SSH_FX_FAILURE, "Too many open handles");
+        return;
+    }
+
+    const std::string handle = generate_handle();
+    ssh_string handle_str = ssh_string_from_char(handle.c_str());
+    if (handle_str == nullptr)
+    {
+        reply_status(msg, SSH_FX_FAILURE);
+        return;
+    }
+    handles.emplace(handle, std::move(opened));
+    sftp_reply_handle(msg, handle_str);
+    ssh_string_free(handle_str);
 }
 
 std::string SshSubsystemSftp::Impl::generate_handle()
@@ -1191,6 +1314,12 @@ void SshSubsystemSftp::Impl::reply_status(sftp_client_message_struct *msg, uint3
 {
     const char *msg_str = message.empty() ? nullptr : message.c_str();
     sftp_reply_status(msg, status, msg_str);
+}
+
+void SshSubsystemSftp::Impl::reply_error(sftp_client_message_struct *msg, const Error & error)
+{
+    SIHD_LOG(debug, "SshSubsystemSftp: {}", str::escape_control(error.message));
+    reply_status(msg, sftp_status_from_error(error));
 }
 
 int SshSubsystemSftp::stdout_fd() const

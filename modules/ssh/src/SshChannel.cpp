@@ -7,6 +7,7 @@
 #include <sihd/util/Result.hpp>
 #include <sihd/util/fmt.hpp>
 
+#include "SessionMember.hpp"
 #include "ssh_error.hpp"
 
 using namespace sihd::util;
@@ -60,11 +61,20 @@ struct SshChannel::Impl
 {
         ssh_channel_struct *ssh_channel_ptr {nullptr};
         void *userdata {nullptr};
+        SessionMember session_member;
+
+        explicit Impl(SshChannel *channel): session_member([channel](SessionEnd) { channel->clear_channel(); }) {}
+
+        void set(void *channel)
+        {
+            ssh_channel_ptr = static_cast<ssh_channel_struct *>(channel);
+            session_member.join(ssh_channel_get_session(ssh_channel_ptr));
+        }
 };
 
-SshChannel::SshChannel(void *channel): _impl_ptr(std::make_unique<Impl>())
+SshChannel::SshChannel(void *channel): _impl_ptr(std::make_unique<Impl>(this))
 {
-    _impl_ptr->ssh_channel_ptr = static_cast<ssh_channel_struct *>(channel);
+    _impl_ptr->set(channel);
     SIHD_UNEXPECTED_LOG(utils::init());
 }
 
@@ -84,14 +94,14 @@ void SshChannel::clear_channel()
             SIHD_UNEXPECTED_LOG(this->close());
         }
         ssh_channel_free(_impl_ptr->ssh_channel_ptr);
-        _impl_ptr->ssh_channel_ptr = nullptr;
+        _impl_ptr->set(nullptr);
     }
 }
 
 void SshChannel::set_channel(void *channel)
 {
     this->clear_channel();
-    _impl_ptr->ssh_channel_ptr = static_cast<ssh_channel_struct *>(channel);
+    _impl_ptr->set(channel);
 }
 
 Result<void> SshChannel::open_session()
@@ -276,7 +286,7 @@ void *SshChannel::userdata() const
 
 void SshChannel::detach()
 {
-    _impl_ptr->ssh_channel_ptr = nullptr;
+    _impl_ptr->set(nullptr);
 }
 
 Result<void> SshChannel::cancel_forward(ZStringView addr, int port)

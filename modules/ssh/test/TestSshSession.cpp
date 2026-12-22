@@ -53,6 +53,77 @@ TEST_F(TestSshSession, test_sshsession_connect)
     session.disconnect();
 }
 
+TEST_F(TestSshSession, test_sshsession_refuses_an_unknown_host)
+{
+    auto test_server = make_test_server("test-sshsession-unknown-host");
+    ASSERT_NE(test_server, nullptr);
+    SshSession session;
+
+    const auto connected = session.fast_connect(
+        {.user = "testuser", .host = "127.0.0.1", .port = test_server->port, .process_config = false});
+
+    ASSERT_FALSE(connected.has_value());
+    EXPECT_EQ(connected.error().code, ErrorCode::permission_denied);
+}
+
+TEST_F(TestSshSession, test_sshsession_checks_the_host_against_known_hosts)
+{
+    auto test_server = make_test_server("test-sshsession-known-hosts");
+    ASSERT_NE(test_server, nullptr);
+    TmpDir ssh_dir;
+    ASSERT_TRUE(ssh_dir);
+    const auto connect = [&](SshSession & session) {
+        ASSERT_TRUE(session.new_session().has_value());
+        ASSERT_TRUE(session.set_process_config(false).has_value());
+        ASSERT_TRUE(session.set_ssh_dir(ssh_dir.path()).has_value());
+        ASSERT_TRUE(session.set_user("testuser").has_value());
+        ASSERT_TRUE(session.set_host("127.0.0.1").has_value());
+        ASSERT_TRUE(session.set_port(test_server->port).has_value());
+        ASSERT_TRUE(session.connect().has_value());
+    };
+
+    SshSession first;
+    ASSERT_NO_FATAL_FAILURE(connect(first));
+    EXPECT_FALSE(first.check_hostkey().has_value());
+    ASSERT_TRUE(first.update_known_hosts().has_value());
+    ASSERT_TRUE(fs::is_file(fs::combine(ssh_dir.path(), "known_hosts")));
+
+    SshSession second;
+    ASSERT_NO_FATAL_FAILURE(connect(second));
+    EXPECT_TRUE(second.check_hostkey().has_value());
+
+    SshKey other_key;
+    ASSERT_TRUE(other_key.generate(KeyType::Rsa, 2048).has_value());
+    ASSERT_TRUE(fs::write(fs::combine(ssh_dir.path(), "known_hosts"),
+                          fmt::format("[127.0.0.1]:{} ssh-rsa {}\n", test_server->port, other_key.base64()))
+                    .has_value());
+
+    SshSession changed;
+    ASSERT_NO_FATAL_FAILURE(connect(changed));
+    changed.set_accept_unknown_host(true);
+    EXPECT_FALSE(changed.check_hostkey().has_value());
+
+    ASSERT_TRUE(fs::remove_file(fs::combine(ssh_dir.path(), "known_hosts")).has_value());
+    SshSession accepted;
+    ASSERT_NO_FATAL_FAILURE(connect(accepted));
+    accepted.set_accept_unknown_host(true);
+    EXPECT_TRUE(accepted.check_hostkey().has_value());
+}
+
+TEST_F(TestSshSession, test_sshsession_channel_outlives_its_session)
+{
+    auto test_server = make_test_server("test-sshsession-outlived");
+    ASSERT_NE(test_server, nullptr);
+    SshSession session;
+    ASSERT_TRUE(connect_to_test_server(*test_server, session));
+    SshChannel channel;
+    ASSERT_TRUE(session.make_channel_session(channel).has_value());
+
+    ASSERT_TRUE(session.new_session().has_value());
+
+    EXPECT_FALSE(channel.is_open());
+}
+
 TEST_F(TestSshSession, test_sshsession_auth_key)
 {
     SshKey client_pubkey;
@@ -69,7 +140,12 @@ TEST_F(TestSshSession, test_sshsession_auth_key)
     ASSERT_GT(port, 0);
 
     SshSession session;
-    ASSERT_TRUE(session.fast_connect({.user = "testuser", .host = "127.0.0.1", .port = port, .process_config = false})
+    ASSERT_TRUE(session
+                    .fast_connect({.user = "testuser",
+                                   .host = "127.0.0.1",
+                                   .port = port,
+                                   .process_config = false,
+                                   .accept_unknown_host = true})
                     .has_value());
     EXPECT_TRUE(session.connected());
 

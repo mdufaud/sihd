@@ -22,6 +22,8 @@ class ISshSubsystemHandler
 
         // Returns true to accept the request
         virtual bool on_start(SshChannel *channel, bool has_pty, const WinSize & winsize) = 0;
+        // false while too much input waits for the process: on_data is not called and the client has to wait
+        virtual bool accepts_data() const;
         // Returns bytes consumed, or -1 on error
         virtual int on_data(const void *data, size_t len) = 0;
         virtual void on_resize(const WinSize & winsize) = 0;

@@ -33,6 +33,7 @@ class SshSubsystemPty: public ISshSubsystemHandler
         void set_working_directory(std::string_view path);
 
         bool on_start(SshChannel *channel, bool has_pty, const WinSize & winsize) override;
+        bool accepts_data() const override;
         int on_data(const void *data, size_t len) override;
         void on_resize(const WinSize & winsize) override;
         void on_eof() override;

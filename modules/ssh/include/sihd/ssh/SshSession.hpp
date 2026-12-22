@@ -1,6 +1,7 @@
 #ifndef __SIHD_SSH_SSHSESSION_HPP__
 #define __SIHD_SSH_SSHSESSION_HPP__
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -35,7 +36,10 @@ class SshSession
         // When disabled, libssh ignores ~/.ssh/config and system ssh_config
         // (ProxyCommand/ProxyJump, etc). libssh default is enabled.
         sihd::util::Result<void> set_process_config(bool enable);
+        // directory of config, known_hosts and of the keys auth_key_auto tries first
         sihd::util::Result<void> set_ssh_dir(sihd::util::ZStringView path);
+        // true lets check_hostkey accept a host absent from known_hosts, with a warning; a changed key stays refused
+        void set_accept_unknown_host(bool active);
         // Bound connect/handshake/blocking ops (seconds). Applied by default in
         // new_session(); pass <= 0 to disable (block indefinitely).
         sihd::util::Result<void> set_timeout(int seconds);
@@ -56,9 +60,12 @@ class SshSession
                 bool process_config = true;
                 // Connect/handshake timeout (seconds); <= 0 blocks indefinitely
                 int timeout_sec = default_timeout_sec;
+                // see set_accept_unknown_host
+                bool accept_unknown_host = false;
         };
         sihd::util::Result<void> fast_connect(const ConnectOptions & options);
 
+        // permission_denied for an unknown host: update_known_hosts records its key once checked
         sihd::util::Result<void> check_hostkey();
 
         struct AuthMethods
@@ -126,6 +133,8 @@ class SshSession
         void *userdata() const;
 
     private:
+        sihd::util::Result<void> _check_unknown_host(const uint8_t *hash, size_t hash_len) const;
+
         struct Impl;
         std::unique_ptr<Impl> _impl_ptr;
 };

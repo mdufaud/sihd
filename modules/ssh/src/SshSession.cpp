@@ -20,7 +20,9 @@
 #include <sihd/util/fmt.hpp>
 #include <sihd/util/str.hpp>
 
+#include "SessionMember.hpp"
 #include "ssh_error.hpp"
+#include "ssh_socket.hpp"
 
 using namespace sihd::sys;
 using namespace sihd::util;
@@ -59,6 +61,13 @@ Result<void> set_ssh_option(ssh_session_struct *session, std::string_view name, 
     return std::unexpected(Error(session, "could not set '{}' option: {}", name, ssh_error_str(session)));
 }
 
+// the server writes the text: only its line feeds are kept
+void print_remote_lines(std::string_view text)
+{
+    for (const std::string & line : str::split(text, '\n'))
+        fmt::print("{}\n", str::escape_control(str::rtrim(line)));
+}
+
 } // namespace
 
 struct SshSession::Impl
@@ -66,6 +75,7 @@ struct SshSession::Impl
         ssh_session_struct *ssh_session_ptr {nullptr};
         bool auth_none_once {false};
         bool process_config {true};
+        bool accept_unknown_host {false};
         std::string ssh_dir;
         void *userdata {nullptr};
 };
@@ -119,6 +129,7 @@ Result<void> SshSession::fast_connect(const SshSession::ConnectOptions & options
         if (auto res = this->set_process_config(false); !res)
             return res;
     }
+    this->set_accept_unknown_host(options.accept_unknown_host);
     if (auto res = this->connect(); !res)
         return res;
     return this->check_hostkey();
@@ -147,7 +158,10 @@ Result<void> SshSession::connect()
     while ((status = ssh_connect(_impl_ptr->ssh_session_ptr)) == SSH_AGAIN)
         ;
     if (status == SSH_OK)
+    {
+        set_socket_not_inherited(ssh_get_fd(_impl_ptr->ssh_session_ptr));
         return {};
+    }
     return std::unexpected(
         Error(_impl_ptr->ssh_session_ptr, "could not connect: {}", ssh_error_str(_impl_ptr->ssh_session_ptr)));
 }
@@ -174,6 +188,14 @@ Result<void> SshSession::check_hostkey()
                                      "could not get public key sha1 hash: {}",
                                      ssh_error_str(_impl_ptr->ssh_session_ptr)));
 
+    // "StrictHostKeyChecking no" of a config file makes libssh report a changed key as a known one
+    const int strict = 1;
+    auto strict_set = set_ssh_option(_impl_ptr->ssh_session_ptr,
+                                     "strict_host_key_checking",
+                                     SSH_OPTIONS_STRICTHOSTKEYCHECK,
+                                     &strict);
+    SIHD_UNEXPECTED_RETURN(strict_set);
+
 #if LIBSSH_VERSION_MINOR > 7
     const ssh_known_hosts_e state = ssh_session_is_known_server(_impl_ptr->ssh_session_ptr);
     switch (state)
@@ -182,13 +204,7 @@ Result<void> SshSession::check_hostkey()
             return {};
         case SSH_KNOWN_HOSTS_NOT_FOUND:
         case SSH_KNOWN_HOSTS_UNKNOWN:
-            // intentional: accept unknown host with a warning (local-server use)
-            {
-                char *hexa = ssh_get_hexa(hash_pubkey.get(), hash_len);
-                SIHD_LOG(warning, "host key unknown: {}", hexa);
-                free(hexa);
-            }
-            return {};
+            return this->_check_unknown_host(hash_pubkey.get(), hash_len);
         default:
         {
             char *hexa = ssh_get_hexa(hash_pubkey.get(), hash_len);
@@ -209,13 +225,7 @@ Result<void> SshSession::check_hostkey()
             return {};
         case SSH_SERVER_NOT_KNOWN:
         case SSH_SERVER_FILE_NOT_FOUND:
-            // intentional: accept unknown host with a warning (local-server use)
-            {
-                char *hexa = ssh_get_hexa(hash_pubkey.get(), hash_len);
-                SIHD_LOG(warning, "host key unknown: {}", hexa);
-                free(hexa);
-            }
-            return {};
+            return this->_check_unknown_host(hash_pubkey.get(), hash_len);
         default:
         {
             char *hexa = ssh_get_hexa(hash_pubkey.get(), hash_len);
@@ -229,6 +239,18 @@ Result<void> SshSession::check_hostkey()
         }
     }
 #endif
+}
+
+Result<void> SshSession::_check_unknown_host(const uint8_t *hash, size_t hash_len) const
+{
+    char *hexa = ssh_get_hexa(hash, hash_len);
+    const std::string fingerprint = hexa != nullptr ? hexa : "";
+    ssh_string_free_char(hexa);
+
+    if (!_impl_ptr->accept_unknown_host)
+        return std::unexpected(Error(permission_denied, "unknown host key: {}", fingerprint));
+    SIHD_LOG(warning, "host key unknown: {}", fingerprint);
+    return {};
 }
 
 SshSession::AuthMethods SshSession::auth_methods()
@@ -307,15 +329,16 @@ SshSession::AuthState SshSession::auth_interactive_keyboard()
         const char *name = ssh_userauth_kbdint_getname(_impl_ptr->ssh_session_ptr);
         const char *instruction = ssh_userauth_kbdint_getinstruction(_impl_ptr->ssh_session_ptr);
         if (name != nullptr && name[0])
-            fmt::print("{}\n", name);
+            print_remote_lines(name);
         if (instruction != nullptr && instruction[0])
-            fmt::print("{}\n", instruction);
+            print_remote_lines(instruction);
         int nprompts = ssh_userauth_kbdint_getnprompts(_impl_ptr->ssh_session_ptr);
         int i = 0;
         while (i < nprompts)
         {
             char echo;
-            const char *prompt = ssh_userauth_kbdint_getprompt(_impl_ptr->ssh_session_ptr, i, &echo);
+            const char *raw_prompt = ssh_userauth_kbdint_getprompt(_impl_ptr->ssh_session_ptr, i, &echo);
+            const std::string prompt = str::escape_control(raw_prompt != nullptr ? raw_prompt : "");
 
             if (echo)
             {
@@ -330,7 +353,7 @@ SshSession::AuthState SshSession::auth_interactive_keyboard()
             else
             {
 #if !defined(__SIHD_WINDOWS__)
-                const char *ptr = getpass(prompt);
+                const char *ptr = getpass(prompt.c_str());
                 bool error = ptr == nullptr || ssh_userauth_kbdint_setanswer(_impl_ptr->ssh_session_ptr, i, ptr) < 0;
                 if (error)
                     return AuthState(SSH_AUTH_ERROR);
@@ -388,15 +411,34 @@ Result<void> SshSession::set_process_config(bool enable)
 Result<void> SshSession::set_ssh_dir(ZStringView path)
 {
     auto set = set_ssh_option(_impl_ptr->ssh_session_ptr, "ssh_dir", SSH_OPTIONS_SSH_DIR, path.c_str());
-    if (set)
-        _impl_ptr->ssh_dir = path;
-    return set;
+    SIHD_UNEXPECTED_RETURN(set);
+    _impl_ptr->ssh_dir = path;
+
+    // libssh >= 0.11 looks for these files in the home of the user whatever the ssh dir is; '%' starts an escape there
+    const std::string dir = str::replace(_impl_ptr->ssh_dir, "%", "%%");
+    for (const std::string_view identity : {"id_rsa", "id_ecdsa", "id_ed25519"})
+    {
+        auto added = set_ssh_option(_impl_ptr->ssh_session_ptr,
+                                    "identity",
+                                    SSH_OPTIONS_ADD_IDENTITY,
+                                    fs::combine(dir, identity).c_str());
+        SIHD_UNEXPECTED_RETURN(added);
+    }
+    return set_ssh_option(_impl_ptr->ssh_session_ptr,
+                          "known_hosts",
+                          SSH_OPTIONS_KNOWNHOSTS,
+                          fs::combine(dir, "known_hosts").c_str());
 }
 
 Result<void> SshSession::set_timeout(int seconds)
 {
     long value = seconds > 0 ? seconds : 0;
     return set_ssh_option(_impl_ptr->ssh_session_ptr, "timeout", SSH_OPTIONS_TIMEOUT, &value);
+}
+
+void SshSession::set_accept_unknown_host(bool active)
+{
+    _impl_ptr->accept_unknown_host = active;
 }
 
 void SshSession::set_blocking(bool active)
@@ -441,11 +483,13 @@ Result<void> SshSession::known_hosts(std::string & hosts)
 
 void SshSession::disconnect()
 {
+    SessionMember::end_session(_impl_ptr->ssh_session_ptr, SessionEnd::disconnected);
     ssh_disconnect(_impl_ptr->ssh_session_ptr);
 }
 
 void SshSession::silent_disconnect()
 {
+    SessionMember::end_session(_impl_ptr->ssh_session_ptr, SessionEnd::disconnected);
     ssh_silent_disconnect(_impl_ptr->ssh_session_ptr);
 }
 
@@ -463,10 +507,12 @@ void SshSession::delete_session()
     if (_impl_ptr->ssh_session_ptr != nullptr)
     {
         this->disconnect();
+        SessionMember::end_session(_impl_ptr->ssh_session_ptr, SessionEnd::freed);
         ssh_free(_impl_ptr->ssh_session_ptr);
         _impl_ptr->ssh_session_ptr = nullptr;
         _impl_ptr->auth_none_once = false;
         _impl_ptr->process_config = true;
+        _impl_ptr->accept_unknown_host = false;
         _impl_ptr->ssh_dir.clear();
     }
 }

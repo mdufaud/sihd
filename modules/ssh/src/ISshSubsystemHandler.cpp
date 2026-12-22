@@ -3,6 +3,11 @@
 namespace sihd::ssh
 {
 
+bool ISshSubsystemHandler::accepts_data() const
+{
+    return true;
+}
+
 bool ISshSubsystemHandler::forward_output()
 {
     return false;

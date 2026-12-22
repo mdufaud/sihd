@@ -2,12 +2,14 @@
 #define __SIHD_SSH_SSHSERVER_HPP__
 
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <string>
 #include <string_view>
 
 #include <sihd/util/ABlockingService.hpp>
 #include <sihd/util/Configurable.hpp>
+#include <sihd/util/Duration.hpp>
 #include <sihd/util/Named.hpp>
 #include <sihd/util/Result.hpp>
 
@@ -26,6 +28,8 @@ class SshServer: public sihd::util::Named,
         virtual ~SshServer();
 
         static constexpr int default_kex_timeout_sec = 10;
+        static constexpr sihd::util::Duration default_auth_timeout = std::chrono::seconds(30);
+        static constexpr size_t default_max_sessions = 100;
 
         sihd::util::Result<void> set_port(int port);
         sihd::util::Result<void> set_bind_address(std::string_view addr);
@@ -37,6 +41,10 @@ class SshServer: public sihd::util::Named,
         sihd::util::Result<void> set_verbosity(int level);
         // a client still in its key exchange past these seconds is dropped
         sihd::util::Result<void> set_kex_timeout(int seconds);
+        // a client not authenticated past it is dropped, as after its third failure; 0 disables
+        sihd::util::Result<void> set_auth_timeout(sihd::util::Duration timeout);
+        // clients connected at once, authenticated or not: the next ones are closed at once; 0 means no limit
+        sihd::util::Result<void> set_max_sessions(size_t count);
 
         void set_server_handler(ISshServerHandler *handler);
         ISshServerHandler *server_handler() const;

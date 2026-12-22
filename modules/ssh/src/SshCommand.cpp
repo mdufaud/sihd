@@ -11,6 +11,7 @@
 #include <sihd/util/fmt.hpp>
 #include <sihd/util/time.hpp>
 
+#include "SessionMember.hpp"
 #include "ssh_error.hpp"
 
 using enum sihd::util::ErrorCode;
@@ -43,12 +44,18 @@ struct SshCommand::Impl
         CommandStatus command_status;
         SshCommand *parent;
         bool stop;
+        SessionMember session_member;
 
         Impl(ssh_session_struct *session, SshCommand *parent_cmd):
             ssh_session_ptr(session),
             parent(parent_cmd),
-            stop(false)
+            stop(false),
+            session_member([this](SessionEnd end) {
+                if (end == SessionEnd::freed)
+                    ssh_session_ptr = nullptr;
+            })
         {
+            session_member.join(session);
             SIHD_UNEXPECTED_LOG(utils::init());
             reset_command_status();
             ssh_callbacks_ptr = std::make_unique<struct ssh_channel_callbacks_struct>();

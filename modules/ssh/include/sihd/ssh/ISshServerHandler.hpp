@@ -61,6 +61,12 @@ class ISshServerHandler
         // Called on each event loop iteration (poll child FDs, forward data, etc.)
         virtual void on_poll(SshServer *server);
 
+        // false leaves the received data in libssh: the window of the client closes until it is true again
+        virtual bool accepts_channel_data(SshChannel *channel) const;
+
+        // called while a closed channel lives: true lets the server delete it, the handler must hold it no more
+        virtual bool on_channel_closed(SshServer *server, SshSession *session, SshChannel *channel);
+
         // When true, channel data is left in libssh's buffers for the handler to read directly
         virtual bool channel_bypasses_data_callback(SshChannel *channel) const;
 };

@@ -7,6 +7,7 @@
 #include <sihd/util/Splitter.hpp>
 #include <sihd/util/build.hpp>
 
+#include "channel_input.hpp"
 #include "channel_output.hpp"
 
 using namespace sihd::util;
@@ -155,6 +156,11 @@ bool SshSubsystemExec::start_process_mode()
     _started = true;
     SIHD_LOG(debug, "SshSubsystemExec: process started");
     return true;
+}
+
+bool SshSubsystemExec::accepts_data() const
+{
+    return _process.stdin_pending() < max_pending_input;
 }
 
 int SshSubsystemExec::on_data(const void *data, size_t len)

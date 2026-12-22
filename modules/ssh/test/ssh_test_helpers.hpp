@@ -20,6 +20,7 @@
 #include <sihd/ssh/WinSize.hpp>
 #include <sihd/util/Duration.hpp>
 #include <sihd/util/Logger.hpp>
+#include <sihd/util/Waitable.hpp>
 #include <sihd/util/Worker.hpp>
 
 #include "sihd/util/macro.hpp"
@@ -32,10 +33,33 @@ inline constexpr const char *HOST_PUBKEY_PATH = "test/resources/test_host_key_pe
 inline constexpr const char *CLIENT_KEY_PATH = "test/resources/test_client_key";
 inline constexpr const char *CLIENT_PUBKEY_PATH = "test/resources/test_client_key.pub";
 
+class ClosedSessionHandler: public sihd::ssh::BasicSshServerHandler
+{
+    public:
+        void on_session_closed(sihd::ssh::SshServer *server, sihd::ssh::SshSession *session) override
+        {
+            BasicSshServerHandler::on_session_closed(server, session);
+            {
+                auto lock = _waitable.guard();
+                _has_closed = true;
+            }
+            _waitable.notify_all();
+        }
+
+        bool wait_closed_session(sihd::util::Duration timeout)
+        {
+            return _waitable.wait_for(timeout, [this] { return _has_closed; });
+        }
+
+    private:
+        sihd::util::Waitable _waitable;
+        bool _has_closed = false;
+};
+
 struct SshServerHelper
 {
         // declared before the server so it is destroyed after it
-        sihd::ssh::BasicSshServerHandler handler;
+        ClosedSessionHandler handler;
         sihd::ssh::SshServer server;
         sihd::util::Worker worker;
         int port = 0;
@@ -47,19 +71,21 @@ struct SshServerHelper
         SshServerHelper(const SshServerHelper &) = delete;
         SshServerHelper & operator=(const SshServerHelper &) = delete;
 
-        void enable_sftp(std::string_view root_dir = "/")
+        void enable_sftp(std::string_view root_dir = "/", bool allow_chown = false)
         {
             std::string root(root_dir);
             handler.set_subsystem_handler_callback(
-                [root]([[maybe_unused]] sihd::ssh::SshSession *session,
-                       [[maybe_unused]] sihd::ssh::SshChannel *channel,
-                       std::string_view subsystem,
-                       [[maybe_unused]] bool has_pty,
-                       [[maybe_unused]] const sihd::ssh::WinSize & winsize) -> sihd::ssh::ISshSubsystemHandler * {
+                [root, allow_chown](
+                    [[maybe_unused]] sihd::ssh::SshSession *session,
+                    [[maybe_unused]] sihd::ssh::SshChannel *channel,
+                    std::string_view subsystem,
+                    [[maybe_unused]] bool has_pty,
+                    [[maybe_unused]] const sihd::ssh::WinSize & winsize) -> sihd::ssh::ISshSubsystemHandler * {
                     if (subsystem == "sftp")
                     {
                         auto *sftp_handler = new sihd::ssh::SshSubsystemSftp();
                         sftp_handler->set_root_path(root);
+                        sftp_handler->set_allow_chown(allow_chown);
                         return sftp_handler;
                     }
                     return nullptr;
@@ -130,6 +156,10 @@ inline std::unique_ptr<SshServerHelper> make_test_server_with_sftp(std::string_v
     return server;
 }
 
+bool connect_without_auth(const SshServerHelper & server,
+                          sihd::ssh::SshSession & session,
+                          const char *user = "testuser");
+
 bool connect_to_test_server(const SshServerHelper & server,
                             sihd::ssh::SshSession & session,
                             const char *user = "testuser",
@@ -157,6 +187,9 @@ class SftpPacketClient
         std::string open_file(std::string_view path, uint32_t pflags);
         // bytes as they are, a packet cut short included
         bool send_raw(std::string_view bytes);
+        // several requests sent before their replies are read
+        bool send_request(uint8_t type, const std::string & payload);
+        std::optional<Packet> receive_reply();
 
         static std::string u32(uint32_t value);
         static std::string u64(uint64_t value);

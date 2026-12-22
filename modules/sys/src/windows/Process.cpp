@@ -781,6 +781,12 @@ bool Process::wait_process_end(Duration nano_duration)
     return _waitable.wait_for(nano_duration, [this] { return this->is_process_running() == false; });
 }
 
+size_t Process::stdin_pending() const
+{
+    std::lock_guard lock(_impl->stdin_mutex);
+    return _impl->pipe.std_in.pending.size();
+}
+
 bool Process::can_read_pipes() const
 {
     if (_impl->pipe.std_in.fd_read != nullptr || _impl->pipe.std_out.fd_read != nullptr

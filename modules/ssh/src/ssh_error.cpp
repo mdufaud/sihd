@@ -1,6 +1,9 @@
 #include "ssh_error.hpp"
 
 #include <sihd/util/fmt.hpp>
+#include <sihd/util/str.hpp>
+
+using namespace sihd::util;
 
 namespace sihd::ssh
 {
@@ -112,7 +115,8 @@ std::string ssh_error_str(ssh_session_struct *session)
     if (session == nullptr)
         return "no session";
     const int code = ssh_get_error_code(session);
-    return fmt::format("{} (code = {})", ssh_get_error(session), code);
+    // the text can come from the server
+    return fmt::format("{} (code = {})", str::escape_control(ssh_get_error(session)), code);
 }
 
 std::string sftp_error_str(sftp_session_struct *sftp)

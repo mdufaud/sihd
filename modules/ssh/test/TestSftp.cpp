@@ -1,7 +1,14 @@
 #include <filesystem>
+#include <thread>
 
 #include <gtest/gtest.h>
 #include <libssh/sftp.h>
+
+#if !defined(__SIHD_WINDOWS__)
+# include <fcntl.h>
+# include <sys/stat.h>
+# include <unistd.h>
+#endif
 
 #include <sihd/ssh/Sftp.hpp>
 #include <sihd/ssh/SshSession.hpp>
@@ -36,13 +43,26 @@ class TestSftp: public ::testing::Test
 
         void open_jail(std::string_view name)
         {
-            _jail = fs::combine(_base.path(), "jail");
-            ASSERT_TRUE(fs::make_directories(_jail));
+            const std::string jail = fs::combine(_base.path(), "jail");
+            ASSERT_TRUE(fs::make_directories(jail));
+            this->open_root(name, jail);
+        }
+
+        void open_root(std::string_view name, const std::string & root)
+        {
+            _jail = root;
             _server = make_test_server_with_sftp(name, _jail);
             ASSERT_NE(_server, nullptr);
             ASSERT_TRUE(connect_to_test_server(*_server, _session));
             _client = std::make_unique<SftpPacketClient>(_session);
             ASSERT_TRUE(_client->open());
+        }
+
+        int set_attributes(std::string_view path, uint32_t flags, const std::string & attributes)
+        {
+            auto reply = _client->request(SSH_FXP_SETSTAT,
+                                          SftpPacketClient::str(path) + SftpPacketClient::u32(flags) + attributes);
+            return reply.has_value() ? reply->status() : -1;
         }
 
         int write_at(const std::string & handle, uint64_t offset, std::string_view data)
@@ -467,6 +487,243 @@ TEST_F(TestSftp, test_sftp_fsetstat_targets_handle)
 
     EXPECT_EQ(fs::permission_get(file), 0600u);
     EXPECT_EQ(fs::permission_get(_jail), jail_mode);
+}
+
+TEST_F(TestSftp, test_sftp_fsetstat_follows_a_renamed_file)
+{
+    if constexpr (build::is_windows)
+        GTEST_SKIP() << "permission bits are not posix on windows";
+
+    ASSERT_NO_FATAL_FAILURE(open_jail("test-sftp-fsetstat-renamed"));
+    const std::string opened = fs::combine(_jail, "opened.txt");
+    const std::string renamed = fs::combine(_jail, "renamed.txt");
+    ASSERT_TRUE(fs::write(opened, "opened"));
+    const std::string handle = _client->open_file("/opened.txt", SSH_FXF_READ | SSH_FXF_WRITE);
+    ASSERT_FALSE(handle.empty());
+    ASSERT_TRUE(fs::rename(opened, renamed));
+    ASSERT_TRUE(fs::write(opened, "replacement"));
+    ASSERT_TRUE(fs::permission_set(opened, 0644));
+
+    auto reply = _client->request(SSH_FXP_FSETSTAT,
+                                  SftpPacketClient::str(handle) + SftpPacketClient::u32(SSH_FILEXFER_ATTR_PERMISSIONS)
+                                      + SftpPacketClient::u32(0600));
+
+    ASSERT_TRUE(reply.has_value());
+    EXPECT_EQ(reply->status(), SSH_FX_OK);
+    EXPECT_EQ(fs::permission_get(renamed), 0600u);
+    EXPECT_EQ(fs::permission_get(opened), 0644u);
+}
+
+TEST_F(TestSftp, test_sftp_setstat_never_sets_the_setuid_bit)
+{
+    if constexpr (build::is_windows)
+        GTEST_SKIP() << "permission bits are not posix on windows";
+
+    ASSERT_NO_FATAL_FAILURE(open_jail("test-sftp-setuid"));
+    const std::string file = fs::combine(_jail, "tool");
+    ASSERT_TRUE(fs::write(file, "tool"));
+
+    EXPECT_EQ(set_attributes("/tool", SSH_FILEXFER_ATTR_PERMISSIONS, SftpPacketClient::u32(06755)), SSH_FX_OK);
+
+    EXPECT_EQ(fs::permission_get(file), 0755u);
+}
+
+TEST_F(TestSftp, test_sftp_setstat_refuses_a_chown_by_default)
+{
+    if constexpr (build::is_windows)
+        GTEST_SKIP() << "no uid on windows";
+
+    ASSERT_NO_FATAL_FAILURE(open_jail("test-sftp-chown"));
+    const std::string file = fs::combine(_jail, "file.txt");
+    ASSERT_TRUE(fs::write(file, "data"));
+    uint32_t owner = 0;
+    uint32_t group = 0;
+#if !defined(__SIHD_WINDOWS__)
+    owner = ::getuid();
+    group = ::getgid();
+#endif
+
+    EXPECT_EQ(set_attributes("/file.txt",
+                             SSH_FILEXFER_ATTR_UIDGID,
+                             SftpPacketClient::u32(owner) + SftpPacketClient::u32(group)),
+              SSH_FX_PERMISSION_DENIED);
+}
+
+#if !defined(__SIHD_WINDOWS__)
+TEST_F(TestSftp, test_sftp_setstat_changes_the_owner_when_allowed)
+{
+    const std::string root = fs::combine(_base.path(), "jail");
+    ASSERT_TRUE(fs::make_directories(root));
+    ASSERT_TRUE(fs::write(fs::combine(root, "file.txt"), "data"));
+    SshServerHelper server("test-sftp-chown-allowed");
+    server.enable_sftp(root, true);
+    ASSERT_TRUE(server.start());
+    SshSession session;
+    ASSERT_TRUE(connect_to_test_server(server, session));
+    _client = std::make_unique<SftpPacketClient>(session);
+    ASSERT_TRUE(_client->open());
+
+    EXPECT_EQ(set_attributes("/file.txt",
+                             SSH_FILEXFER_ATTR_UIDGID,
+                             SftpPacketClient::u32(::getuid()) + SftpPacketClient::u32(::getgid())),
+              SSH_FX_OK);
+    _client.reset();
+}
+#endif
+
+TEST_F(TestSftp, test_sftp_setstat_applies_the_times)
+{
+    ASSERT_NO_FATAL_FAILURE(open_jail("test-sftp-times"));
+    const std::string file = fs::combine(_jail, "file.txt");
+    ASSERT_TRUE(fs::write(file, "data"));
+    constexpr uint32_t access_time = 1'000'000'000;
+    constexpr uint32_t modification_time = 1'100'000'000;
+
+    EXPECT_EQ(set_attributes("/file.txt",
+                             SSH_FILEXFER_ATTR_ACMODTIME,
+                             SftpPacketClient::u32(access_time) + SftpPacketClient::u32(modification_time)),
+              SSH_FX_OK);
+
+    EXPECT_EQ(fs::last_write(file).seconds(), modification_time);
+}
+
+TEST_F(TestSftp, test_sftp_relative_root_is_jailed)
+{
+    if constexpr (build::is_windows)
+        GTEST_SKIP() << "looks for a posix path";
+
+    ASSERT_NO_FATAL_FAILURE(open_root("test-sftp-relative-root", "."));
+
+    auto reply = _client->request_path(SSH_FXP_STAT, "/etc/passwd");
+
+    ASSERT_TRUE(reply.has_value());
+    EXPECT_EQ(reply->status(), SSH_FX_NO_SUCH_FILE);
+    EXPECT_FALSE(_client->open_file("/test/TestSftp.cpp", SSH_FXF_READ).empty());
+}
+
+TEST_F(TestSftp, test_sftp_errors_never_name_the_host_path)
+{
+    ASSERT_NO_FATAL_FAILURE(open_jail("test-sftp-error-text"));
+    constexpr size_t message_offset = sizeof(uint32_t);
+
+    for (const uint8_t request_type : {SSH_FXP_STAT, SSH_FXP_LSTAT, SSH_FXP_OPENDIR, SSH_FXP_REMOVE, SSH_FXP_RMDIR})
+    {
+        auto reply = _client->request_path(request_type, "/missing");
+
+        ASSERT_TRUE(reply.has_value());
+        EXPECT_EQ(reply->status(), SSH_FX_NO_SUCH_FILE);
+        EXPECT_EQ(reply->string_at(message_offset).find(_jail), std::string::npos) << int(request_type);
+    }
+}
+
+TEST_F(TestSftp, test_sftp_write_on_a_full_device_is_reported)
+{
+    if constexpr (!build::is_linux)
+        GTEST_SKIP() << "/dev/full is linux only";
+
+    ASSERT_NO_FATAL_FAILURE(open_root("test-sftp-full-device", "/dev"));
+    const std::string handle = _client->open_file("/full", SSH_FXF_WRITE);
+    ASSERT_FALSE(handle.empty());
+
+    const int write_status = write_at(handle, 0, "data");
+    const int close_status = close_handle(handle);
+
+    EXPECT_TRUE(write_status == SSH_FX_FAILURE || close_status == SSH_FX_FAILURE)
+        << "write " << write_status << ", close " << close_status;
+}
+
+TEST_F(TestSftp, test_sftp_transfers_report_a_full_device)
+{
+    if constexpr (!build::is_linux)
+        GTEST_SKIP() << "/dev/full is linux only";
+
+    const std::string source = fs::combine(_base.path(), "source.txt");
+    ASSERT_TRUE(fs::write(source, "data"));
+    ASSERT_NO_FATAL_FAILURE(open_root("test-sftp-transfer-full-device", "/"));
+    Sftp sftp = _session.make_sftp();
+    ASSERT_TRUE(sftp.open().has_value());
+
+    EXPECT_FALSE(sftp.get_file(source, "/dev/full").has_value());
+    EXPECT_FALSE(sftp.send_file(source, "/dev/full").has_value());
+}
+
+TEST_F(TestSftp, test_sftp_replies_stay_whole_when_the_client_is_slow)
+{
+    constexpr uint32_t reads_count = 16;
+    constexpr uint32_t read_size = 255 * 1024;
+    ASSERT_NO_FATAL_FAILURE(open_jail("test-sftp-slow-client"));
+    ASSERT_TRUE(fs::write(fs::combine(_jail, "big.bin"), std::string(reads_count * read_size, 'x')));
+    const std::string handle = _client->open_file("/big.bin", SSH_FXF_READ);
+    ASSERT_FALSE(handle.empty());
+
+    for (uint32_t read_idx = 0; read_idx < reads_count; ++read_idx)
+    {
+        ASSERT_TRUE(_client->send_request(SSH_FXP_READ,
+                                          SftpPacketClient::str(handle) + SftpPacketClient::u64(read_idx * read_size)
+                                              + SftpPacketClient::u32(read_size)));
+    }
+    // the server answers until the window of the client is full
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+
+    for (uint32_t read_idx = 0; read_idx < reads_count; ++read_idx)
+    {
+        const auto reply = _client->receive_reply();
+        ASSERT_TRUE(reply.has_value()) << read_idx;
+        ASSERT_EQ(reply->type, SSH_FXP_DATA) << read_idx;
+        ASSERT_EQ(reply->string_at(0).size(), read_size) << read_idx;
+    }
+}
+
+TEST_F(TestSftp, test_sftp_handles_are_capped)
+{
+    constexpr size_t default_max_handles = 256;
+    ASSERT_NO_FATAL_FAILURE(open_jail("test-sftp-handle-cap"));
+    ASSERT_TRUE(fs::write(fs::combine(_jail, "file.txt"), "data"));
+
+    size_t opened = 0;
+    while (opened <= default_max_handles && !_client->open_file("/file.txt", SSH_FXF_READ).empty())
+        ++opened;
+
+    EXPECT_EQ(opened, default_max_handles);
+}
+
+TEST_F(TestSftp, test_sftp_open_refuses_a_fifo)
+{
+#if defined(__SIHD_WINDOWS__)
+    GTEST_SKIP() << "no fifo on windows";
+#else
+    ASSERT_NO_FATAL_FAILURE(open_jail("test-sftp-fifo"));
+    const std::string fifo = fs::combine(_jail, "fifo");
+    ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0);
+
+    auto reply = _client->request(
+        SSH_FXP_OPEN,
+        SftpPacketClient::str("/fifo") + SftpPacketClient::u32(SSH_FXF_READ) + SftpPacketClient::u32(0));
+
+    EXPECT_TRUE(reply.has_value());
+    EXPECT_EQ(reply.has_value() ? reply->status() : -1, SSH_FX_FAILURE);
+    // a server blocked in open() is released by a writer
+    const int writer = ::open(fifo.c_str(), O_RDWR | O_NONBLOCK);
+    ::close(writer);
+#endif
+}
+
+TEST_F(TestSftp, test_sftp_refuses_calls_before_open)
+{
+    auto test_server = make_test_server("test-sftp-not-open");
+    ASSERT_NE(test_server, nullptr);
+    SshSession session;
+    ASSERT_TRUE(connect_to_test_server(*test_server, session));
+    Sftp sftp = session.make_sftp();
+
+    const auto made = sftp.mkdir("/dir");
+
+    ASSERT_FALSE(made.has_value());
+    EXPECT_EQ(made.error().code, ErrorCode::not_initialized);
+    EXPECT_FALSE(sftp.list_dir("/").has_value());
+    EXPECT_FALSE(sftp.get_file("/file", "file").has_value());
+    EXPECT_EQ(sftp.version(), -1);
+    EXPECT_TRUE(sftp.extensions().empty());
 }
 
 TEST_F(TestSftp, test_sftp_realpath_stays_in_jail)

@@ -18,6 +18,7 @@
 #include <sihd/util/build.hpp>
 #include <sihd/util/fmt.hpp>
 
+#include "SessionMember.hpp"
 #include "ssh_error.hpp"
 
 namespace sihd::ssh
@@ -32,11 +33,16 @@ struct SshShell::Impl
 {
         ssh_session_struct *ssh_session_ptr;
         SshChannel channel;
+        SessionMember session_member {[this](SessionEnd end) {
+            if (end == SessionEnd::freed)
+                ssh_session_ptr = nullptr;
+        }};
 };
 
 SshShell::SshShell(void *session): _impl_ptr(std::make_unique<Impl>())
 {
     _impl_ptr->ssh_session_ptr = static_cast<ssh_session_struct *>(session);
+    _impl_ptr->session_member.join(_impl_ptr->ssh_session_ptr);
     SIHD_UNEXPECTED_LOG(utils::init());
 }
 

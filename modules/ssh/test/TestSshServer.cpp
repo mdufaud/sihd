@@ -106,7 +106,12 @@ TEST_F(TestSshServer, test_password_auth_failure)
     ASSERT_GT(port, 0);
 
     SshSession client;
-    ASSERT_TRUE(client.fast_connect({.user = "testuser", .host = "127.0.0.1", .port = port, .process_config = false})
+    ASSERT_TRUE(client
+                    .fast_connect({.user = "testuser",
+                                   .host = "127.0.0.1",
+                                   .port = port,
+                                   .process_config = false,
+                                   .accept_unknown_host = true})
                     .has_value());
     EXPECT_TRUE(client.connected());
 
@@ -146,7 +151,12 @@ TEST_F(TestSshServer, test_server_issue_banner)
     ASSERT_GT(port, 0);
 
     SshSession client;
-    ASSERT_TRUE(client.fast_connect({.user = "testuser", .host = "127.0.0.1", .port = port, .process_config = false})
+    ASSERT_TRUE(client
+                    .fast_connect({.user = "testuser",
+                                   .host = "127.0.0.1",
+                                   .port = port,
+                                   .process_config = false,
+                                   .accept_unknown_host = true})
                     .has_value());
     EXPECT_TRUE(client.connected());
 
@@ -188,7 +198,12 @@ TEST_F(TestSshServer, test_pubkey_auth_success)
     ASSERT_GT(port, 0);
 
     SshSession client;
-    ASSERT_TRUE(client.fast_connect({.user = "testuser", .host = "127.0.0.1", .port = port, .process_config = false})
+    ASSERT_TRUE(client
+                    .fast_connect({.user = "testuser",
+                                   .host = "127.0.0.1",
+                                   .port = port,
+                                   .process_config = false,
+                                   .accept_unknown_host = true})
                     .has_value());
     EXPECT_TRUE(client.connected());
 
@@ -220,10 +235,13 @@ TEST_F(TestSshServer, test_pubkey_auth_refuses_a_key_missing_from_authorized_key
     ASSERT_TRUE(test_server.server.set_authorized_keys_file(authorized_keys).has_value());
     ASSERT_TRUE(test_server.start());
     SshSession client;
-    ASSERT_TRUE(
-        client
-            .fast_connect({.user = "testuser", .host = "127.0.0.1", .port = test_server.port, .process_config = false})
-            .has_value());
+    ASSERT_TRUE(client
+                    .fast_connect({.user = "testuser",
+                                   .host = "127.0.0.1",
+                                   .port = test_server.port,
+                                   .process_config = false,
+                                   .accept_unknown_host = true})
+                    .has_value());
 
     const auto auth = client.auth_key_file(CLIENT_KEY_PATH);
 
@@ -237,7 +255,7 @@ TEST_F(TestSshServer, test_pubkey_auth_accepts_a_key_listed_in_authorized_keys)
     ASSERT_TRUE(client_pubkey.import_pubkey_file(CLIENT_PUBKEY_PATH).has_value());
     sihd::sys::TmpDir tmp_dir;
     const std::string authorized_keys = sihd::sys::fs::combine(tmp_dir.path(), "authorized_keys");
-    const std::string listing = "# keys\n\nno-pty,no-agent-forwarding ssh-ed25519 " + client_pubkey.base64()
+    const std::string listing = "# keys\n\nno-port-forwarding,no-agent-forwarding ssh-ed25519 " + client_pubkey.base64()
                                 + " client\n";
     ASSERT_TRUE(sihd::sys::fs::write(authorized_keys, listing).has_value());
 
@@ -246,15 +264,41 @@ TEST_F(TestSshServer, test_pubkey_auth_accepts_a_key_listed_in_authorized_keys)
     ASSERT_TRUE(test_server.server.set_authorized_keys_file(authorized_keys).has_value());
     ASSERT_TRUE(test_server.start());
     SshSession client;
-    ASSERT_TRUE(
-        client
-            .fast_connect({.user = "testuser", .host = "127.0.0.1", .port = test_server.port, .process_config = false})
-            .has_value());
+    ASSERT_TRUE(client
+                    .fast_connect({.user = "testuser",
+                                   .host = "127.0.0.1",
+                                   .port = test_server.port,
+                                   .process_config = false,
+                                   .accept_unknown_host = true})
+                    .has_value());
 
     const auto auth = client.auth_key_file(CLIENT_KEY_PATH);
 
     EXPECT_TRUE(auth.success());
     EXPECT_EQ(test_server.handler.counters().auth_pubkey_success, 1u);
+}
+
+TEST_F(TestSshServer, test_pubkey_auth_refuses_a_key_whose_restriction_is_not_applied)
+{
+    SshKey client_pubkey;
+    ASSERT_TRUE(client_pubkey.import_pubkey_file(CLIENT_PUBKEY_PATH).has_value());
+    sihd::sys::TmpDir tmp_dir;
+    const std::string authorized_keys = sihd::sys::fs::combine(tmp_dir.path(), "authorized_keys");
+
+    for (const std::string_view restriction :
+         {R"(command="/bin/true")", R"(from="10.0.0.1")", "restrict", "no-pty", "cert-authority"})
+    {
+        const std::string listing = fmt::format("{} ssh-ed25519 {} client\n", restriction, client_pubkey.base64());
+        ASSERT_TRUE(sihd::sys::fs::write(authorized_keys, listing).has_value());
+        SshServerHelper test_server("test-ssh-server-authorized-keys-restricted");
+        test_server.handler.add_allowed_pubkey("testuser", client_pubkey.base64());
+        ASSERT_TRUE(test_server.server.set_authorized_keys_file(authorized_keys).has_value());
+        ASSERT_TRUE(test_server.start());
+        SshSession client;
+        ASSERT_TRUE(connect_without_auth(test_server, client));
+
+        EXPECT_FALSE(client.auth_key_file(CLIENT_KEY_PATH).success()) << restriction;
+    }
 }
 
 TEST_F(TestSshServer, test_multiple_sessions)
@@ -279,13 +323,23 @@ TEST_F(TestSshServer, test_multiple_sessions)
     ASSERT_GT(port, 0);
 
     SshSession client1;
-    ASSERT_TRUE(client1.fast_connect({.user = "user1", .host = "127.0.0.1", .port = port, .process_config = false})
+    ASSERT_TRUE(client1
+                    .fast_connect({.user = "user1",
+                                   .host = "127.0.0.1",
+                                   .port = port,
+                                   .process_config = false,
+                                   .accept_unknown_host = true})
                     .has_value());
     auto auth1 = client1.auth_password("pass1");
     ASSERT_TRUE(auth1.success());
 
     SshSession client2;
-    ASSERT_TRUE(client2.fast_connect({.user = "user2", .host = "127.0.0.1", .port = port, .process_config = false})
+    ASSERT_TRUE(client2
+                    .fast_connect({.user = "user2",
+                                   .host = "127.0.0.1",
+                                   .port = port,
+                                   .process_config = false,
+                                   .accept_unknown_host = true})
                     .has_value());
     auto auth2 = client2.auth_password("pass2");
     ASSERT_TRUE(auth2.success());
@@ -360,7 +414,12 @@ TEST_F(TestSshServer, test_custom_auth_callback)
     ASSERT_GT(port, 0);
 
     SshSession client;
-    ASSERT_TRUE(client.fast_connect({.user = "dynamic", .host = "127.0.0.1", .port = port, .process_config = false})
+    ASSERT_TRUE(client
+                    .fast_connect({.user = "dynamic",
+                                   .host = "127.0.0.1",
+                                   .port = port,
+                                   .process_config = false,
+                                   .accept_unknown_host = true})
                     .has_value());
     auto auth = client.auth_password("secret");
     EXPECT_TRUE(auth.success());
@@ -379,10 +438,13 @@ TEST_F(TestSshServer, test_password_auth_third_attempt)
     ASSERT_NE(test_server, nullptr);
 
     SshSession client;
-    ASSERT_TRUE(
-        client
-            .fast_connect({.user = "testuser", .host = "127.0.0.1", .port = test_server->port, .process_config = false})
-            .has_value());
+    ASSERT_TRUE(client
+                    .fast_connect({.user = "testuser",
+                                   .host = "127.0.0.1",
+                                   .port = test_server->port,
+                                   .process_config = false,
+                                   .accept_unknown_host = true})
+                    .has_value());
 
     EXPECT_TRUE(client.auth_password("wrong1").denied());
     EXPECT_TRUE(client.auth_password("wrong2").denied());
@@ -393,6 +455,183 @@ TEST_F(TestSshServer, test_password_auth_third_attempt)
 
     EXPECT_EQ(test_server->handler.counters().auth_password_fail, 2u);
     EXPECT_EQ(test_server->handler.counters().auth_password_success, 1u);
+}
+
+TEST_F(TestSshServer, test_third_password_failure_disconnects)
+{
+    auto test_server = make_test_server("test-ssh-server-third-failure");
+    ASSERT_NE(test_server, nullptr);
+    SshSession client;
+    ASSERT_TRUE(connect_without_auth(*test_server, client));
+
+    EXPECT_TRUE(client.auth_password("wrong1").denied());
+    EXPECT_TRUE(client.auth_password("wrong2").denied());
+    EXPECT_FALSE(client.auth_password("wrong3").success());
+
+    EXPECT_FALSE(client.auth_password("testpass").denied());
+    EXPECT_FALSE(client.connected());
+}
+
+TEST_F(TestSshServer, test_throwing_auth_callback_refuses_and_keeps_serving)
+{
+    auto test_server = make_test_server("test-ssh-server-throwing-callback");
+    ASSERT_NE(test_server, nullptr);
+    test_server->handler.set_auth_password_callback(
+        [](SshSession *, std::string_view, std::string_view password) -> bool {
+            if (password == "throw")
+                throw std::runtime_error("auth backend is down");
+            return password == "testpass";
+        });
+    SshSession refused;
+    SshSession accepted;
+    ASSERT_TRUE(connect_without_auth(*test_server, refused));
+
+    EXPECT_FALSE(refused.auth_password("throw").success());
+
+    EXPECT_TRUE(connect_to_test_server(*test_server, accepted));
+}
+
+TEST_F(TestSshServer, test_connections_without_authentication_are_capped)
+{
+    constexpr size_t default_max_sessions = 100;
+    auto test_server = make_test_server("test-ssh-server-session-cap");
+    ASSERT_NE(test_server, nullptr);
+    std::vector<std::unique_ptr<SilentTcpClient>> clients;
+    for (size_t idx = 0; idx < default_max_sessions; ++idx)
+    {
+        clients.emplace_back(std::make_unique<SilentTcpClient>());
+        ASSERT_TRUE(clients.back()->connect(test_server->port));
+    }
+
+    SilentTcpClient one_too_many;
+    ASSERT_TRUE(one_too_many.connect(test_server->port));
+
+    EXPECT_TRUE(one_too_many.closed_by_server(Duration(time::sec(2))));
+}
+
+TEST_F(TestSshServer, test_max_sessions_frees_a_place_when_a_session_ends)
+{
+    SshServerHelper test_server("test-ssh-server-max-sessions");
+    ASSERT_TRUE(test_server.server.set_max_sessions(1));
+    ASSERT_TRUE(test_server.start());
+    SshSession only_one;
+    ASSERT_TRUE(connect_to_test_server(test_server, only_one));
+
+    SilentTcpClient refused;
+    ASSERT_TRUE(refused.connect(test_server.port));
+    EXPECT_TRUE(refused.closed_by_server(Duration(time::sec(2))));
+
+    only_one.disconnect();
+    ASSERT_TRUE(test_server.handler.wait_closed_session(Duration(time::sec(5))));
+
+    SshSession next;
+    EXPECT_TRUE(connect_to_test_server(test_server, next));
+}
+
+TEST_F(TestSshServer, test_auth_timeout_drops_only_the_client_not_authenticated)
+{
+    SshServerHelper test_server("test-ssh-server-auth-timeout");
+    ASSERT_TRUE(test_server.server.set_auth_timeout(std::chrono::seconds(1)));
+    ASSERT_TRUE(test_server.start());
+    SshSession authenticated;
+    SshSession waiting;
+    ASSERT_TRUE(connect_to_test_server(test_server, authenticated));
+    ASSERT_TRUE(connect_without_auth(test_server, waiting));
+
+    ASSERT_TRUE(test_server.handler.wait_closed_session(Duration(time::sec(5))));
+
+    EXPECT_FALSE(waiting.auth_password("testpass").success());
+    SshCommand command = authenticated.make_command();
+    EXPECT_TRUE(command.execute("exit 0").has_value());
+}
+
+TEST_F(TestSshServer, test_channels_of_a_session_are_capped)
+{
+    constexpr size_t default_max_channels = 256;
+    auto test_server = make_test_server("test-ssh-server-channel-cap");
+    ASSERT_NE(test_server, nullptr);
+    SshSession client;
+    ASSERT_TRUE(connect_to_test_server(*test_server, client));
+
+    std::vector<std::unique_ptr<SshChannel>> channels;
+    for (size_t idx = 0; idx < default_max_channels + 1; ++idx)
+    {
+        auto channel = std::make_unique<SshChannel>();
+        if (!client.make_channel_session(*channel).has_value())
+            break;
+        channels.emplace_back(std::move(channel));
+    }
+
+    EXPECT_EQ(channels.size(), default_max_channels);
+}
+
+TEST_F(TestSshServer, test_closed_channels_leave_room_for_new_ones)
+{
+    constexpr size_t default_max_channels = 256;
+    auto test_server = make_test_server("test-ssh-server-channel-release");
+    ASSERT_NE(test_server, nullptr);
+    SshSession client;
+    ASSERT_TRUE(connect_to_test_server(*test_server, client));
+
+    size_t opened = 0;
+    for (size_t idx = 0; idx < default_max_channels + 44; ++idx)
+    {
+        SshChannel channel;
+        if (!client.make_channel_session(channel).has_value())
+            break;
+        ++opened;
+        ASSERT_TRUE(channel.close().has_value());
+    }
+
+    EXPECT_EQ(opened, default_max_channels + 44);
+}
+
+TEST_F(TestSshServer, test_exec_child_inherits_no_socket)
+{
+    if constexpr (!build::is_linux)
+        GTEST_SKIP() << "lists /proc/self/fd";
+
+    auto test_server = make_test_server("test-ssh-server-exec-fds");
+    ASSERT_NE(test_server, nullptr);
+    SshSession other_client;
+    ASSERT_TRUE(connect_to_test_server(*test_server, other_client));
+    SshSession client;
+    ASSERT_TRUE(connect_to_test_server(*test_server, client));
+    SshChannel channel;
+    ASSERT_TRUE(client.make_channel_session(channel).has_value());
+
+    ASSERT_TRUE(
+        channel.request_exec("for fd in /proc/self/fd/*; do readlink $fd; done | grep socket; echo done").has_value());
+
+    EXPECT_EQ(read_until_closed(channel), "done\n");
+}
+
+TEST_F(TestSshServer, test_exec_stdin_backlog_is_bounded)
+{
+    if constexpr (build::is_windows)
+        GTEST_SKIP() << "no sleep on windows";
+
+    constexpr size_t offered_size = 32 * 1024 * 1024;
+    constexpr size_t max_backlog_size = 8 * 1024 * 1024;
+    auto test_server = make_test_server("test-ssh-server-stdin-backlog");
+    ASSERT_NE(test_server, nullptr);
+    SshSession client;
+    ASSERT_TRUE(connect_to_test_server(*test_server, client));
+    SshChannel channel;
+    ASSERT_TRUE(client.make_channel_session(channel).has_value());
+    ASSERT_TRUE(channel.request_exec("sleep 2").has_value());
+
+    const std::string chunk(64 * 1024, 'x');
+    size_t accepted_size = 0;
+    while (accepted_size < offered_size)
+    {
+        const int written = channel.write(ArrCharView(chunk.data(), chunk.size()));
+        if (written <= 0)
+            break;
+        accepted_size += static_cast<size_t>(written);
+    }
+
+    EXPECT_LT(accepted_size, max_backlog_size);
 }
 
 TEST_F(TestSshServer, test_exec_forwards_stdin)

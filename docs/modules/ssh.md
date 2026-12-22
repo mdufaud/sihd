@@ -20,15 +20,15 @@ SSH client and server built on libssh. The client side covers sessions, authenti
 
 ### Client session
 
-- `SshSession`: owns a libssh session. `fast_connect(ConnectOptions)` connects in one call; `new_session`, `set_user`, `set_host`, `set_port`, `set_timeout`, `set_process_config`, `set_ssh_dir` configure it before connecting.
+- `SshSession`: owns a libssh session. `fast_connect(ConnectOptions)` connects in one call; `new_session`, `set_user`, `set_host`, `set_port`, `set_timeout`, `set_process_config`, `set_ssh_dir` configure it before connecting. The ssh dir holds `config`, `known_hosts` and the keys `auth_key_auto` tries first.
 - Authentication: `auth_password`, `auth_key`, `auth_key_file`, `auth_key_auto`, `auth_agent`, `auth_interactive_keyboard`, `auth_none`. Each returns `SshSession::AuthState` (`success`, `denied`, `partial`, `again`).
-- Host keys: `check_hostkey`, `update_known_hosts`, `known_hosts`.
-- Channels: `make_channel`, `make_channel_session`, `make_command`, `make_shell`, `make_sftp`.
+- Host keys: `check_hostkey`, `update_known_hosts`, `known_hosts`. A host absent from `known_hosts` is refused with `permission_denied`: `set_accept_unknown_host(true)`, or `accept_unknown_host` of `ConnectOptions`, accepts it with a warning. After a refusal the session stays connected: `update_known_hosts` records the key once the user has checked it. A changed key is always refused, even with this option or `StrictHostKeyChecking no` in a config file.
+- Channels: `make_channel`, `make_channel_session`, `make_command`, `make_shell`, `make_sftp`. `disconnect`, `new_session` and the end of the session close the objects made from it: they answer `not_initialized` afterwards.
 - `disconnect`, `silent_disconnect`, `connected`, `get_banner`.
 
 ### Keys
 
-- `SshKey`: `generate(KeyType, parameter)`, `import_pubkey_file`, `import_privkey_file`, `import_pubkey_mem`, `import_privkey_mem`, `export_privkey_file`, `base64`, `is_equal`.
+- `SshKey`: `generate(KeyType, parameter)`, `import_pubkey_file`, `import_privkey_file`, `import_pubkey_mem`, `import_privkey_mem`, `export_privkey_file` (mode 0600), `base64`, `is_equal`.
 
 ### Channels
 
@@ -42,22 +42,22 @@ SSH client and server built on libssh. The client side covers sessions, authenti
 ### SFTP client
 
 - `Sftp`: `open`, `close`, `list_dir`, `list_dir_filenames`, `send_file`, `get_file`, `mkdir`, `rmdir`, `rm`, `rename`, `chmod`, `chown`, `symlink`, `readlink`, `extensions`, `version`.
-- `get_file` opens the remote file before the local one: a missing remote file leaves the local file untouched.
+- `get_file` opens the remote file before the local one: a missing remote file leaves the local file untouched. Both transfers report an error at the close of the written file, a full disk for example. `list_dir` leaves out a name that holds a separator.
 - `SftpAttribute`: directory entry with `name`, `is_dir`, `is_file`, `is_link`, `size`.
 
 ### Server
 
-- `SshServer`: service that listens for connections. Configure with `set_port`, `set_bind_address`, `set_rsa_key`, `set_ecdsa_key`, `set_authorized_keys_file`, `set_banner`, `set_kex_timeout`, `set_verbosity`, then set a handler with `set_server_handler`. `get_port` returns the bound port. A session gets 3 authentication attempts. The authorized keys file is read at each public key attempt, like sshd: comments, blank lines and option prefixes are skipped, and an edit applies to the next client. The key exchange runs across loop ticks: a client still in it after `set_kex_timeout` seconds is dropped, and stalled clients do not hold the others.
-- `ISshServerHandler`: interface for auth decisions, session and channel events, channel data and PTY resize.
+- `SshServer`: service that listens for connections. Configure with `set_port`, `set_bind_address`, `set_rsa_key`, `set_ecdsa_key`, `set_authorized_keys_file`, `set_banner`, `set_kex_timeout`, `set_auth_timeout` (30 s to authenticate, 0 disables), `set_max_sessions` (100 clients at once, 0 for no limit), `set_verbosity`, then set a handler with `set_server_handler`. `get_port` returns the bound port. A session gets 3 authentication attempts, then it is dropped, and holds 256 channels at most. The authorized keys file is read at each public key attempt, like sshd: comments and blank lines are skipped, and an edit applies to the next client. A key with an option is ignored, except the ones the server satisfies anyway (`no-port-forwarding`, `no-agent-forwarding`, `no-X11-forwarding`, `no-user-rc`): `command=`, `from=`, `restrict` or `cert-authority` would not be applied. The key exchange runs across loop ticks: a client still in it after `set_kex_timeout` seconds is dropped, and stalled clients do not hold the others.
+- `ISshServerHandler`: interface for auth decisions, session and channel events, channel data and PTY resize. An exception refuses the request. `accepts_channel_data` false makes the client wait; `on_channel_closed` true lets the server free a closed channel (by default it is kept until the session ends).
 - `BasicSshServerHandler`: ready-to-use handler. `add_allowed_user`, `add_allowed_pubkey`, optional password and pubkey callbacks, shell, exec and subsystem factory callbacks, `counters`.
 
 ### Server subsystems
 
 - `ISshSubsystemHandler`: interface for a channel's handler (`on_start`, `on_data`, `on_resize`, `on_eof`, `on_close`).
 - Exec, PTY and function subsystems keep what a full client window refuses and send it on the next polls: the channel closes once all output is written. Each poll forwards a channel's output until its handler has none left, 256 forwards at most.
-- `SshSubsystemExec`: runs a command as a process, in fork mode (streamed) or synchronous mode. Shell or direct parse mode. Client data goes to the process stdin; output the client window refuses waits, and the process is no longer read until it is taken.
+- `SshSubsystemExec`: runs a command as a process, in fork mode (streamed) or synchronous mode. Shell or direct parse mode. Client data goes to the process stdin; output the client window refuses waits, and the process is no longer read until it is taken. Past 1 MiB of input the process or the pty has not read, the client waits.
 - `SshSubsystemPty`: spawns a shell in a pseudo-terminal bridged to the channel. `is_supported` tells whether PTY is available. A client end of file reaches the shell after the input the pty has not taken yet.
-- `SshSubsystemSftp`: SFTP server over a local directory set with `set_root_path`, with path traversal protection. `READDIR` answers at most 100 entries per reply, without `.` nor `..`, `READ` at most 255 KiB. `OPEN` honours create without truncate, exclusive create and append; `FSETSTAT` applies to the file of a handle; `REALPATH` answers paths inside the root. Only complete packets are read: a client idle or cut in the middle of a packet does not hold the server.
+- `SshSubsystemSftp`: SFTP server over a local directory set with `set_root_path`, with path traversal protection. `READDIR` answers at most 100 entries per reply, without `.` nor `..`, `READ` at most 255 KiB. `OPEN` honours create without truncate, exclusive create and append; `FSETSTAT` applies to the file of a handle, even renamed since; `WRITE` and `CLOSE` report a full disk; the setuid, setgid and sticky bits are never set, a change of owner is refused unless `set_allow_chown(true)`; a fifo is refused; a session holds 256 handles at most; the error replies carry no path of the host; `REALPATH` answers paths inside the root. Only complete packets are read: a client idle or cut in the middle of a packet does not hold the server.
 - `SshSubsystemFunction`: runs a `std::function` on the command string and returns output and exit code, without spawning a process.
 
 ## Example

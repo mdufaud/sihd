@@ -128,6 +128,8 @@ class BasicSshServerHandler: public ISshServerHandler
 
         void on_poll(SshServer *server) override;
 
+        bool accepts_channel_data(SshChannel *channel) const override;
+        bool on_channel_closed(SshServer *server, SshSession *session, SshChannel *channel) override;
         bool channel_bypasses_data_callback(SshChannel *channel) const override;
 
     private:
@@ -146,6 +148,7 @@ class BasicSshServerHandler: public ISshServerHandler
         };
 
         ChannelState *get_channel_state(SshSession *session, SshChannel *channel);
+        ISshSubsystemHandler *get_channel_handler(SshChannel *channel) const;
         void poll_handler(SshChannel *channel, ChannelState & state);
 
         void inc_counter(size_t EventCounters::*field);
