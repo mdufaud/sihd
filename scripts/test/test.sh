@@ -19,7 +19,7 @@ if [[ "${BUILD_STATIC:-0}" != "1" ]]; then
     imgui=",imgui"
 fi
 
-export m="json,util,sys,core,csv,zip,zlib,net,wifi,curl,http,usb,bt${imgui}"
+export m="json,util,sys,core,csv,zip,zlib,crypto,net,wifi,curl,http,ssh,pcap,usb,bt,tui${imgui}"
 
 build_target "clang" compiler=clang
 # the terminal tests drive the scenes binary the clang build just made
@@ -43,6 +43,6 @@ m="json,util,sys,core,csv,zip,zlib,crypto,tui,imgui" build_target "emscripten" p
 # libFuzzer only exists for clang on native linux: a short run of every fuzzer. The
 # asan+ubsan+fuzz flags rebuild the clang build dir, so it goes last.
 ACTION=(make fuzztest)
-m="json,util,sys,core,csv,zip,zlib,net,wifi,curl,http,crypto,pcap" fuzz_time="${SIHD_FUZZ_TIME:-5}" build_target "fuzz"
+m="json,util,sys,core,csv,zip,zlib,net,wifi,curl,http,ssh,crypto,pcap" fuzz_time="${SIHD_FUZZ_TIME:-5}" build_target "fuzz"
 
 summary "tests build results"

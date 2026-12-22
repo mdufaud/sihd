@@ -94,11 +94,11 @@ clang_flags = [
     "-D_GLIBCXX_ASSERTIONS",
 ]
 
-# stack-clash only: -fcf-protection is x86-only and the x86_64 machine token
-# (underscore) is not expressible in app conf attributes
 clang_gnu_flags = [
     "-fstack-clash-protection",
 ]
+# gcc gets it from -fhardened
+clang_gnu_x86_64_flags = ["-fcf-protection"]
 # clang uses libstdc++ by default on Linux, libc++ on macOS
 # use clang-musl-libs if you need different libs for musl
 clang_libs = ['stdc++']

@@ -102,14 +102,14 @@ modules = {
         "export-linux-libs": ["curl"],
         "export-linux-static-libs": ["psl", "ssl", "crypto", "z"],
         "export-windows-static-libs": [
-            'curl', 'psl', 'zlib', 'winmm', 'advapi32', 'ws2_32', 'iphlpapi', 'secur32',
+            'curl', 'psl', 'zs', 'winmm', 'advapi32', 'ws2_32', 'iphlpapi', 'secur32',
             'ssl', 'crypto', 'crypt32', 'bcrypt',
         ],
         # order matters: dependencies after dependents
         "windows-static-libs": [
             'curl',
             'psl',
-            'zlib',     # vcpkg installs libzlib.a on mingw
+            'zs',
             'winmm',
             'advapi32',
             'ws2_32',
@@ -149,7 +149,7 @@ modules = {
             'psl',
             'pthread',
             'uv',
-            'zlib',
+            'zs',
             'winmm',
             'iphlpapi',
             'userenv',
@@ -169,7 +169,7 @@ modules = {
             'psl',
             'pthread',
             'uv',
-            'zlib',
+            'zs',
             'winmm',
             'iphlpapi',
             'userenv',
@@ -199,7 +199,7 @@ modules = {
         "extlibs": ['libzip'],
         "libs": ['zip'],
         "windows-static-libs": [
-            'zlib',
+            'zs',
             'bz2',
             'bcrypt',
         ],
@@ -212,7 +212,7 @@ modules = {
         "export-linux-libs": ['zip'],
         "export-linux-static-libs": ['z', 'bz2', 'crypto'],
         "export-web-libs": ['zip', 'z', 'bz2', 'crypto'],
-        "export-windows-static-libs": ['zip', 'zlib', 'bz2', 'bcrypt'],
+        "export-windows-static-libs": ['zip', 'zs', 'bz2', 'bcrypt'],
     },
     "zlib": {
         "depends": ['core'],
@@ -220,12 +220,13 @@ modules = {
         "linux-libs": ['z'],
         "android-libs": ['z'],
         "web-libs": ['z'],
-        # vcpkg installs libzlib on mingw
-        "windows-libs": ['zlib'],
+        # zlib names its static library zs on windows
+        "windows-shared-libs": ['z'],
+        "windows-static-libs": ['zs'],
         "export-linux-static-libs": ['z'],
         "export-android-static-libs": ['z'],
         "export-web-libs": ['z'],
-        "export-windows-static-libs": ['zlib'],
+        "export-windows-static-libs": ['zs'],
     },
     "tui": {
         "exclude-platforms": ["android"],
