@@ -44,7 +44,8 @@ USB devices through libusb: list the connected devices with their full descripto
 | handle already open | `already_exists` |
 | device unplugged, readdressed, or no such string | `not_found` |
 | node not writable | `permission_denied` |
-| endpoint stall, busy interface, I/O error | `io_error` |
+| endpoint stall, I/O error | `io_error` |
+| interface claimed by another program or driver | `would_block` |
 | transfer timeout with nothing transferred | `timeout` |
 | device sent more than the buffer | `overflow` |
 | feature absent on the platform | `not_supported` |

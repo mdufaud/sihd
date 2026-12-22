@@ -13,6 +13,7 @@
 # include <mutex>
 # include <set>
 # include <string>
+# include <umockdev_testbed.hpp>
 # include <vector>
 
 # include <fmt/format.h>
@@ -260,14 +261,15 @@ struct FakeUsbDevice::Impl
         {
             g_autoptr(UMockdevIoctlData) number = umockdev_ioctl_data_resolve(arg, 0, sizeof(unsigned int), nullptr);
             const unsigned int interface_number = *reinterpret_cast<unsigned int *>(number->data);
+            bool busy = false;
             {
                 std::lock_guard lock(mutex);
                 if (value)
-                    claimed.insert(interface_number);
+                    busy = !claimed.insert(interface_number).second;
                 else
                     claimed.erase(interface_number);
             }
-            umockdev_ioctl_client_complete(client, 0, 0);
+            umockdev_ioctl_client_complete(client, busy ? -1 : 0, busy ? EBUSY : 0);
         }
 
         // umockdev calls the handlers from its worker thread
@@ -351,9 +353,8 @@ FakeUsbDevice::~FakeUsbDevice() = default;
 std::unique_ptr<FakeUsbDevice> FakeUsbDevice::create()
 {
     auto impl = std::make_unique<Impl>();
-    impl->testbed = umockdev_testbed_new();
-    // true only once a testbed redirects /sys, and cached: asked after the testbed exists
-    if (!umockdev_in_mock_environment())
+    impl->testbed = make_testbed();
+    if (impl->testbed == nullptr)
         return nullptr;
 
     impl->handler = umockdev_ioctl_base_new();

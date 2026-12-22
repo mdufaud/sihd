@@ -282,6 +282,23 @@ TEST_F(TestUsbHandleLinux, test_wrap)
     expect_same_device(*wrapped, expected);
 }
 
+TEST_F(TestUsbHandleLinux, test_claim_busy_interface)
+{
+    if (_fake == nullptr)
+        GTEST_SKIP() << "no fake usb device: runs under umockdev-wrapper";
+    this->claim_keyboard();
+    UsbHandle second;
+    auto opened = second.open(*_writable);
+    ASSERT_TRUE(opened.has_value()) << opened.error().message;
+
+    auto claimed = second.claim_interface(0);
+
+    ASSERT_FALSE(claimed.has_value());
+    EXPECT_EQ(claimed.error().code, ErrorCode::would_block);
+    EXPECT_TRUE(claimed.error().retryable());
+    EXPECT_TRUE(_fake->is_claimed(0));
+}
+
 TEST_F(TestUsbHandleLinux, test_wrap_invalid_fd)
 {
     // once emulated nodes were closed, the umockdev preload takes descriptor -1 for one and blocks in its ioctl

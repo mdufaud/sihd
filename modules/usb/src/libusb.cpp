@@ -18,8 +18,9 @@ ErrorCode ErrorResolver<libusb_error>::code(libusb_error native)
     {
         case LIBUSB_ERROR_IO:
         case LIBUSB_ERROR_PIPE:
-        case LIBUSB_ERROR_BUSY:
             return io_error;
+        case LIBUSB_ERROR_BUSY:
+            return would_block;
         case LIBUSB_ERROR_INVALID_PARAM:
             return invalid_argument;
         case LIBUSB_ERROR_ACCESS:
