@@ -4,14 +4,14 @@
 
 extlibs = {
     # unit test
-    "gtest": "1.17.0#2",
+    "gtest": "1.18.0",
     # benchmarks
-    "benchmark": "1.9.5",
+    "benchmark": "1.10.0",
     # json parsing
     "simdjson": "4.6.4",
     # util
     "cli11": "2.6.1",
-    "fmt": "12.1.0",
+    "fmt": "12.2.1",
     "pcre2": "10.50",
     "libuuid": "1.0.3#17",
     # http
