@@ -7,7 +7,9 @@ if(NOT X_VCPKG_FORCE_VCPKG_X_LIBRARIES AND NOT VCPKG_TARGET_IS_WINDOWS)
 endif()
 
 vcpkg_download_distfile(ARCHIVE
+    # x.org times out on the CI runners some nights: a mirror of the same archive
     URLS "https://www.x.org/releases/individual/lib/libXcursor-${VERSION}.tar.xz"
+         "https://artfiles.org/x.org/pub/individual/lib/libXcursor-${VERSION}.tar.xz"
     FILENAME "libXcursor-${VERSION}.tar.xz"
     SHA512 069a1eb27a0ee1b29b251bb6c2d0688543a791d6862fad643279e86736e1c12ca6fc02b85b8611c225a9735dc00efab84672d42b547baa97304362f0c5ae0b5a
 )
