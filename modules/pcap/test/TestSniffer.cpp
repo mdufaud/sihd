@@ -2,13 +2,16 @@
 
 #include <sihd/pcap/PcapInterfaces.hpp>
 #include <sihd/pcap/Sniffer.hpp>
+#include <sihd/sys/os.hpp>
 #include <sihd/util/Handler.hpp>
 #include <sihd/util/Logger.hpp>
+#include <sihd/util/build.hpp>
 
 namespace test
 {
 SIHD_NEW_LOGGER("test");
 using namespace sihd::pcap;
+using namespace sihd::sys;
 using namespace sihd::util;
 class TestSniffer: public ::testing::Test
 {
@@ -65,6 +68,19 @@ TEST_F(TestSniffer, test_sniffer_not_open)
     EXPECT_EQ(activated.error().code, ErrorCode::not_initialized);
     EXPECT_FALSE(sniffer.sniff());
     EXPECT_FALSE(sniffer.start());
+}
+
+TEST_F(TestSniffer, test_sniffer_loopback_cannot_monitor)
+{
+    if constexpr (build::is_windows)
+        GTEST_SKIP() << "no capture support on windows";
+    if (os::is_run_by_qemu())
+        GTEST_SKIP() << "qemu-user has no SIOCETHTOOL: pcap_create fails on ENOTTY";
+
+    Sniffer sniffer("sniffer");
+    ASSERT_TRUE(sniffer.open("lo").has_value());
+
+    EXPECT_FALSE(sniffer.can_monitor());
 }
 
 } // namespace test

@@ -311,9 +311,11 @@ std::vector<int> Sniffer::timestamp_types()
 
 bool Sniffer::can_monitor()
 {
+    // 1 when monitor mode can be set, 0 when it cannot, negative on error
     int ret = pcap_can_set_rfmon(_impl_ptr->pcap_ptr);
-    this->_log_if_error(ret);
-    return ret == 0;
+    if (ret < 0)
+        this->_log_if_error(ret);
+    return ret == 1;
 }
 
 bool Sniffer::is_nonblock()
