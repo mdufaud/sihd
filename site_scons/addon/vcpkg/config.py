@@ -57,6 +57,8 @@ vcpkg_cmake_configure_options = {
     "glfw3": ["-DGLFW_BUILD_X11=OFF"],
     # imgui: prevent glfw3.h from including GL/gl.h (imgui has its own GL3 loader)
     "imgui": ["-DCMAKE_CXX_FLAGS_INIT=-DGLFW_INCLUDE_NONE"],
+    # its fuzzers do not link against a cross-built shared libzip
+    "libzip": ["-DBUILD_OSSFUZZ=OFF"],
 }
 
 # Re-enable system features on native Linux (X11/Wayland/etc. from system packages)
@@ -70,7 +72,8 @@ vcpkg_cmake_configure_options_linux = {
 # Audio backends (JACK, PulseAudio...), ibus, udev etc. remain disabled (no vcpkg ports).
 vcpkg_cmake_configure_options_cross_linux = {
     "sdl3": [
-        # X11 and Wayland: enabled (built from vcpkg)
+        # X11: enabled (built from vcpkg). Wayland needs egl.pc, which vcpkg only ships for windows
+        "-DSDL_WAYLAND=OFF",
         # OpenGL: enabled (headers from opengl vcpkg package)
         "-DSDL_IBUS=OFF",
         "-DSDL_JACK=OFF", "-DSDL_PULSEAUDIO=OFF", "-DSDL_PIPEWIRE=OFF",

@@ -74,6 +74,7 @@ extlibs_skip_windows = [
 extlibs_skip_web = [
     "openssl",
     "libwebsockets",
+    "libuv",
     "curl",
     "libssh",
     "libpcap",
