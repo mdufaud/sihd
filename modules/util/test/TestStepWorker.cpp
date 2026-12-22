@@ -8,8 +8,6 @@
 #include <sihd/util/Synchronizer.hpp>
 #include <sihd/util/time.hpp>
 
-#include "test_helper.hpp"
-
 namespace test
 {
 using namespace sihd::util;
@@ -135,21 +133,10 @@ TEST_F(TestStepWorker, test_stepworker_frequency_change_while_running)
 
 TEST_F(TestStepWorker, test_stepworker_service_synchronised_start_without_frequency_fails)
 {
-#if GTEST_HAS_DEATH_TEST
-    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    IdleStepService service;
+    service.set_start_synchronised(true);
 
-    EXPECT_EXIT(
-        {
-            bound_child_process();
-            IdleStepService service;
-            service.set_start_synchronised(true);
-            std::_Exit(service.start() ? EXIT_FAILURE : EXIT_SUCCESS);
-        },
-        testing::ExitedWithCode(EXIT_SUCCESS),
-        "");
-#else
-    GTEST_SKIP() << "no death test on this platform";
-#endif
+    EXPECT_FALSE(service.start());
 }
 
 } // namespace test

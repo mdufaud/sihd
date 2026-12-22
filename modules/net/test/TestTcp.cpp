@@ -4,11 +4,6 @@
 #include <thread>
 #include <wait_for.hpp>
 
-#if !defined(__SIHD_WINDOWS__)
-# include <sys/resource.h>
-# include <unistd.h>
-#endif
-
 #include <gtest/gtest.h>
 
 #include <sihd/net/BasicServerHandler.hpp>
@@ -24,6 +19,11 @@
 #include <sihd/util/ObserverWaiter.hpp>
 #include <sihd/util/Synchronizer.hpp>
 #include <sihd/util/Worker.hpp>
+
+#if !defined(__SIHD_WINDOWS__)
+# include <sys/resource.h>
+# include <unistd.h>
+#endif
 
 #include "listener/make_listener.hpp"
 #include "net_test_helpers.hpp"

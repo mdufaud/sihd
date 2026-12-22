@@ -4,12 +4,6 @@
 #include <gtest/gtest.h>
 #include <libssh/sftp.h>
 
-#if !defined(__SIHD_WINDOWS__)
-# include <fcntl.h>
-# include <sys/stat.h>
-# include <unistd.h>
-#endif
-
 #include <sihd/ssh/Sftp.hpp>
 #include <sihd/ssh/SshSession.hpp>
 #include <sihd/sys/TmpDir.hpp>
@@ -20,6 +14,12 @@
 #include <sihd/util/ansi.hpp>
 #include <sihd/util/build.hpp>
 #include <sihd/util/time.hpp>
+
+#if !defined(__SIHD_WINDOWS__)
+# include <fcntl.h>
+# include <sys/stat.h>
+# include <unistd.h>
+#endif
 
 #include "ssh_test_helpers.hpp"
 

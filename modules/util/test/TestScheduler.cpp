@@ -694,59 +694,33 @@ TEST_F(TestScheduler, test_sched_played_task_is_deleted_without_the_task_lock)
 
 TEST_F(TestScheduler, test_sched_destroyed_right_after_start)
 {
-#if GTEST_HAS_DEATH_TEST
-    GTEST_FLAG_SET(death_test_style, "threadsafe");
-
-    EXPECT_EXIT(
-        {
-            bound_child_process();
-            for (int i = 0; i < 200; ++i)
-            {
-                Scheduler scheduler("scheduler");
-                scheduler.start();
-            }
-            std::_Exit(EXIT_SUCCESS);
-        },
-        testing::ExitedWithCode(EXIT_SUCCESS),
-        "");
-#else
-    GTEST_SKIP() << "no death test on this platform";
-#endif
+    for (int i = 0; i < 200; ++i)
+    {
+        Scheduler scheduler("scheduler");
+        ASSERT_TRUE(scheduler.start());
+    }
 }
 
 TEST_F(TestScheduler, test_sched_stop_from_its_own_task)
 {
-#if GTEST_HAS_DEATH_TEST
-    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    Waitable waitable;
+    bool stopped_from_task = false;
+    Scheduler scheduler("scheduler");
+    scheduler.add_task(new Task([&] {
+        Defer signal([&] {
+            auto guard = waitable.guard();
+            stopped_from_task = true;
+            waitable.notify_all();
+        });
+        scheduler.stop();
+        return true;
+    }));
+    ASSERT_TRUE(scheduler.start());
 
-    EXPECT_EXIT(
-        {
-            bound_child_process();
-            Waitable waitable;
-            bool stopped_from_task = false;
-            {
-                Scheduler scheduler("scheduler");
-                scheduler.add_task(new Task([&] {
-                    Defer signal([&] {
-                        auto guard = waitable.guard();
-                        stopped_from_task = true;
-                        waitable.notify_all();
-                    });
-                    scheduler.stop();
-                    return true;
-                }));
-                scheduler.start();
+    EXPECT_TRUE(waitable.wait_for(std::chrono::seconds(5), [&] { return stopped_from_task; }));
 
-                waitable.wait_for(std::chrono::seconds(5), [&] { return stopped_from_task; });
-                scheduler.stop();
-            }
-            std::_Exit(EXIT_SUCCESS);
-        },
-        testing::ExitedWithCode(EXIT_SUCCESS),
-        "");
-#else
-    GTEST_SKIP() << "no death test on this platform";
-#endif
+    // joins the worker thread the task could not join
+    scheduler.stop();
 }
 
 TEST_F(TestScheduler, test_sched_restarts_after_a_stop_from_its_own_task)

@@ -1,4 +1,6 @@
+#include <ScopedEnv.hpp>
 #include <array>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -76,6 +78,9 @@ class CannedProxy
             }
         }
 
+        // the test runner sets no_proxy to *: the proxy would be skipped
+        ScopedEnv _no_proxy {"no_proxy", std::nullopt};
+        ScopedEnv _no_proxy_upper {"NO_PROXY", std::nullopt};
         std::vector<std::string> _replies;
         std::vector<std::string> _heads;
         int _port = 0;
@@ -397,8 +402,10 @@ TEST_F(TestNavigatorRedirects, test_navigator_refuses_a_cookie_for_a_public_suff
     navigator.set_ssrf_guard(false);
     navigator.set_proxy(proxy.url());
 
-    ASSERT_TRUE(navigator.get("http://evil.co.uk/").has_value());
-    ASSERT_TRUE(navigator.get("http://bank.co.uk/").has_value());
+    const auto evil = navigator.get("http://evil.co.uk/");
+    ASSERT_TRUE(evil.has_value()) << evil.error().message;
+    const auto bank = navigator.get("http://bank.co.uk/");
+    ASSERT_TRUE(bank.has_value()) << bank.error().message;
 
     const std::vector<std::string> & heads = proxy.finish();
     ASSERT_EQ(heads.size(), 2u);
@@ -420,7 +427,7 @@ TEST_F(TestNavigatorRedirects, test_navigator_same_domain_policy_separates_publi
 
     auto resp = navigator.get("http://bank.co.uk/");
 
-    ASSERT_TRUE(resp.has_value());
+    ASSERT_TRUE(resp.has_value()) << resp.error().message;
     EXPECT_EQ(resp->status(), HttpStatus::Found);
     EXPECT_TRUE(resp->redirect_history().empty());
 }

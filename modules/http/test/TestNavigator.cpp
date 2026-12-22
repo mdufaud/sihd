@@ -77,7 +77,7 @@ enum class CallbackAction
     Throw,
 };
 
-void exit_after_ws_callback(CallbackAction action)
+void run_ws_callback(CallbackAction action)
 {
     BasicServerScope<SimpleHttpServer> scope;
     scope.server.set_root_dir("test/resources/mount_point");
@@ -102,13 +102,12 @@ void exit_after_ws_callback(CallbackAction action)
             throw std::runtime_error("user hook failure");
     };
 
-    if (!navigator.ws_connect(loopback_url("ws://localhost:3003"), "proto-two") || !navigator.ws_send("hello"))
-        std::_Exit(2);
-    if (!callback_waitable.wait_for(Duration(time::sec(2)), [&] { return callback_returns; }))
-        std::_Exit(3);
+    ASSERT_TRUE(navigator.ws_connect(loopback_url("ws://localhost:3003"), "proto-two"));
+    ASSERT_TRUE(navigator.ws_send("hello"));
+    EXPECT_TRUE(callback_waitable.wait_for(Duration(time::sec(2)), [&] { return callback_returns; }));
 
     navigator.ws_close();
-    std::_Exit(navigator.ws_is_connected() ? 4 : 0);
+    EXPECT_FALSE(navigator.ws_is_connected());
 }
 
 #if defined(__SIHD_LINUX__)
@@ -1401,9 +1400,7 @@ TEST_F(TestNavigator, test_navigator_ws_close_from_a_callback_does_not_terminate
     if constexpr (build::is_run_with_tsan)
         GTEST_SKIP_("has weird interaction with lws and tsan");
 
-    GTEST_FLAG_SET(death_test_style, "threadsafe");
-
-    EXPECT_EXIT(exit_after_ws_callback(CallbackAction::Close), ::testing::ExitedWithCode(0), "");
+    run_ws_callback(CallbackAction::Close);
 }
 
 TEST_F(TestNavigator, test_navigator_ws_throwing_callback_does_not_terminate)
@@ -1411,9 +1408,7 @@ TEST_F(TestNavigator, test_navigator_ws_throwing_callback_does_not_terminate)
     if constexpr (build::is_run_with_tsan)
         GTEST_SKIP_("has weird interaction with lws and tsan");
 
-    GTEST_FLAG_SET(death_test_style, "threadsafe");
-
-    EXPECT_EXIT(exit_after_ws_callback(CallbackAction::Throw), ::testing::ExitedWithCode(0), "");
+    run_ws_callback(CallbackAction::Throw);
 }
 
 TEST_F(TestNavigator, test_navigator_ws_send_while_the_service_thread_runs)

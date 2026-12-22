@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <chrono>
-#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -330,40 +329,25 @@ TEST(TestCurl, test_request_error_hides_the_url_password)
 
 TEST(TestCurl, test_request_survives_a_throwing_write_callback)
 {
-    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    TempDir dir;
+    Request request;
+    bool throws = true;
+    std::string received;
+    ASSERT_TRUE(request.set_url(make_file_url(dir, "throw.txt", "content")));
+    ASSERT_TRUE(request.set_write_callback([&](ArrByteView data) {
+        if (throws)
+            throw std::runtime_error("user callback failure");
+        received.append((const char *)data.buf(), data.size());
+        return true;
+    }));
 
-    EXPECT_EXIT(
-        {
-            TempDir dir;
-            const std::string url = make_file_url(dir, "throw.txt", "content");
+    const auto aborted = request.perform();
+    ASSERT_FALSE(aborted.has_value());
+    EXPECT_EQ(aborted.error().code, interrupted);
 
-            Request request;
-            bool throws = true;
-            std::string received;
-            const auto callback_set = request.set_write_callback([&](ArrByteView data) {
-                if (throws)
-                    throw std::runtime_error("user callback failure");
-                received.append((const char *)data.buf(), data.size());
-                return true;
-            });
-            if (!callback_set || !request.set_url(url))
-                std::_Exit(2);
-
-            try
-            {
-                (void)request.perform();
-            }
-            catch (const std::runtime_error &)
-            {
-            }
-            throws = false;
-
-            const bool performed = request.perform().has_value();
-            std::filesystem::remove_all(dir.path());
-            std::_Exit(performed && received == "content" ? 0 : 1);
-        },
-        ::testing::ExitedWithCode(0),
-        "");
+    throws = false;
+    EXPECT_TRUE(request.perform().has_value());
+    EXPECT_EQ(received, "content");
 }
 
 TEST(TestCurl, test_request_user_agent_refuses_line_breaks)

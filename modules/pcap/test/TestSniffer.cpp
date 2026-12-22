@@ -72,18 +72,17 @@ TEST_F(TestSniffer, test_sniffer_not_open)
 
 TEST_F(TestSniffer, test_sniffer_setters_refuse_before_open)
 {
-    EXPECT_EXIT(
-        {
-            Sniffer sniffer("sniffer");
-            const bool refused = !sniffer.set_promiscuous(true) && !sniffer.set_monitor(true)
-                                 && !sniffer.set_immediate(true) && !sniffer.set_snaplen(128)
-                                 && !sniffer.set_timeout(10) && !sniffer.set_buffer_size(4096)
-                                 && !sniffer.set_datalink(1) && !sniffer.set_filter("ip")
-                                 && !sniffer.stats().has_value();
-            std::_Exit(refused ? EXIT_SUCCESS : EXIT_FAILURE);
-        },
-        testing::ExitedWithCode(EXIT_SUCCESS),
-        "");
+    Sniffer sniffer("sniffer");
+
+    EXPECT_FALSE(sniffer.set_promiscuous(true));
+    EXPECT_FALSE(sniffer.set_monitor(true));
+    EXPECT_FALSE(sniffer.set_immediate(true));
+    EXPECT_FALSE(sniffer.set_snaplen(128));
+    EXPECT_FALSE(sniffer.set_timeout(10));
+    EXPECT_FALSE(sniffer.set_buffer_size(4096));
+    EXPECT_FALSE(sniffer.set_datalink(1));
+    EXPECT_FALSE(sniffer.set_filter("ip"));
+    EXPECT_FALSE(sniffer.stats().has_value());
 }
 
 TEST_F(TestSniffer, test_sniffer_filter_refused_before_activation)
@@ -93,14 +92,10 @@ TEST_F(TestSniffer, test_sniffer_filter_refused_before_activation)
     if (os::is_run_by_qemu())
         GTEST_SKIP() << "qemu-user has no SIOCETHTOOL: pcap_create fails on ENOTTY";
 
-    EXPECT_EXIT(
-        {
-            Sniffer sniffer("sniffer");
-            const bool refused = sniffer.open("lo").has_value() && !sniffer.set_filter("not a filter");
-            std::_Exit(refused ? EXIT_SUCCESS : EXIT_FAILURE);
-        },
-        testing::ExitedWithCode(EXIT_SUCCESS),
-        "");
+    Sniffer sniffer("sniffer");
+    ASSERT_TRUE(sniffer.open("lo").has_value());
+
+    EXPECT_FALSE(sniffer.set_filter("not a filter"));
 }
 
 TEST_F(TestSniffer, test_sniffer_loopback_cannot_monitor)
