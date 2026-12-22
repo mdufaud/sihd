@@ -119,7 +119,9 @@ TEST_F(TestPty, test_pty_output_after_eof)
     ASSERT_NE(pty.get(), nullptr);
     ASSERT_TRUE(pty->spawn());
     // the echoed command holds "done-$((1+1))": only the shell output holds "done-2"
-    ASSERT_NO_FATAL_FAILURE(write_command(*pty, "cat; echo done-$((1+1)); exit 0\n"));
+    ASSERT_NO_FATAL_FAILURE(write_command(*pty, "echo start-$((1+1)); cat; echo done-$((1+1)); exit 0\n"));
+    // an EOF sent before the shell runs the command is lost
+    ASSERT_NE(read_until(*pty, "start-2").find("start-2"), std::string::npos);
 
     pty->send_eof();
     const std::string out = read_until(*pty, "done-2");
