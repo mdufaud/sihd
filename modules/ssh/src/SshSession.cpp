@@ -1,4 +1,6 @@
 #include <memory>
+#include <string>
+#include <vector>
 
 #include <libssh/libssh.h>
 
@@ -127,7 +129,11 @@ Result<void> SshSession::connect()
     // libssh reads ~/.ssh/config whatever the ssh dir is
     if (_impl_ptr->process_config && !_impl_ptr->ssh_dir.empty())
     {
-        for (const std::string & path : {fs::combine(_impl_ptr->ssh_dir, "config"), std::string("/etc/ssh/ssh_config")})
+        std::vector<std::string> config_paths = {fs::combine(_impl_ptr->ssh_dir, "config")};
+        // on windows any user can create the /etc directory of the drive
+        if constexpr (!build::is_windows)
+            config_paths.emplace_back("/etc/ssh/ssh_config");
+        for (const std::string & path : config_paths)
         {
             if (ssh_options_parse_config(_impl_ptr->ssh_session_ptr, path.c_str()) != SSH_OK)
                 return std::unexpected(Error(_impl_ptr->ssh_session_ptr,
