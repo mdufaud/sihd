@@ -1,8 +1,8 @@
 diff --git a/portfile.cmake b/portfile.cmake
-index d2404a6..482b6d2 100644
+index af38f1c..746606a 100644
 --- a/portfile.cmake
 +++ b/portfile.cmake
-@@ -28,6 +28,7 @@ set(PATCHES
+@@ -27,6 +27,7 @@ set(PATCHES
      0005-dont-copy-vcruntime.patch
      0008-python.pc.patch
      0010-dont-skip-rpath.patch
@@ -10,7 +10,7 @@ index d2404a6..482b6d2 100644
      0015-dont-use-WINDOWS-def.patch
      0016-undup-ffi-symbols.patch # Required for lld-link.
      0018-fix-sysconfig-include.patch
-@@ -111,8 +112,8 @@ if(VCPKG_TARGET_IS_WINDOWS)
+@@ -116,8 +117,8 @@ if(VCPKG_TARGET_IS_WINDOWS)
      else()
          message(STATUS "WARNING: Extensions have been disabled. No C extension modules will be available.")
      endif()
@@ -21,19 +21,19 @@ index d2404a6..482b6d2 100644
      list(APPEND add_libs_rel "${ZLIB_RELEASE}")
      list(APPEND add_libs_dbg "${ZLIB_DEBUG}")
  
-@@ -283,7 +284,6 @@ else()
+@@ -292,7 +293,6 @@ else()
+ 
      vcpkg_make_configure(
          SOURCE_PATH "${SOURCE_PATH}"
-         AUTORECONF
 -        DEFAULT_OPTIONS_EXCLUDE "^--(disable|enable)-static"
          OPTIONS
              ${OPTIONS}
-             py_cv_module__curses=n/a
+             "--with-dbmliborder="
 diff --git a/vcpkg.json b/vcpkg.json
-index 05b754f..1f4791b 100644
+index 3485515..4162e1d 100644
 --- a/vcpkg.json
 +++ b/vcpkg.json
-@@ -66,11 +66,6 @@
+@@ -65,11 +65,6 @@
            "name": "expat",
            "default-features": false
          },
@@ -46,9 +46,9 @@ index 05b754f..1f4791b 100644
            "name": "libffi",
            "default-features": false
 @@ -79,6 +74,10 @@
-           "name": "liblzma",
            "default-features": false
          },
+         "mpdecimal",
 +        {
 +          "name": "ncurses",
 +          "platform": "!windows | mingw"

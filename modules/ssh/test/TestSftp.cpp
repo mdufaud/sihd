@@ -358,10 +358,20 @@ TEST_F(TestSftp, test_sftp_read_length_capped)
 
     auto reply = _client->request(
         SSH_FXP_READ,
-        SftpPacketClient::str(handle) + SftpPacketClient::u64(0) + SftpPacketClient::u32(1024 * 1024));
+        SftpPacketClient::str(handle) + SftpPacketClient::u64(0) + SftpPacketClient::u32(255 * 1024));
     ASSERT_TRUE(reply.has_value());
     ASSERT_EQ(reply->type, SSH_FXP_DATA);
     EXPECT_EQ(reply->string_at(0).size(), 255u * 1024);
+
+    Stopwatch watch;
+    const auto refused = _client->request(
+        SSH_FXP_READ,
+        SftpPacketClient::str(handle) + SftpPacketClient::u64(0) + SftpPacketClient::u32(1024 * 1024));
+    const Duration refusal_time = watch.time();
+
+    // answered with the 255 KiB cap or by closing the channel, never left waiting
+    EXPECT_TRUE(!refused.has_value() || refused->string_at(0).size() == 255u * 1024);
+    EXPECT_LT(refusal_time, Duration(time::sec(2)));
 }
 
 TEST_F(TestSftp, test_sftp_readdir_pages_a_big_directory)

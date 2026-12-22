@@ -143,14 +143,14 @@ int Navigator::Impl::ws_lws_callback(struct lws *wsi,
     return 0;
 }
 
-Result<std::string> Navigator::Impl::ws_proxy_address()
+Result<Navigator::Impl::WsProxy> Navigator::Impl::ws_proxy()
 {
     if (proxy.disabled)
-        return std::string();
+        return WsProxy {};
 
     auto selected = select_proxy();
     if (!selected.has_value())
-        return std::string();
+        return WsProxy {};
 
     const auto & [pu, pt] = *selected;
     if (pt != ProxyType::Http)
@@ -162,9 +162,18 @@ Result<std::string> Navigator::Impl::ws_proxy_address()
     else if (host.rfind("https://", 0) == 0)
         host.erase(0, 8);
 
+    // the port goes apart: lws 4.5.8 keeps it in the address it resolves
+    WsProxy ws_proxy;
+    const size_t port_start = host.find(':', host.starts_with('[') ? host.find(']') : 0);
+    if (port_start != std::string::npos)
+    {
+        ws_proxy.port = str::convert_from_string<unsigned int>(host.substr(port_start + 1)).value_or(0);
+        host.erase(port_start);
+    }
     if (!proxy.user.empty() && !proxy.pass.empty())
-        return proxy.user + ":" + proxy.pass + "@" + host;
-    return host;
+        host = proxy.user + ":" + proxy.pass + "@" + host;
+    ws_proxy.address = std::move(host);
+    return ws_proxy;
 }
 
 Result<void> Navigator::Impl::ws_do_connect(std::string_view url, ZStringView protocol)
@@ -217,10 +226,13 @@ Result<void> Navigator::Impl::ws_do_connect(std::string_view url, ZStringView pr
 
     // Apply Navigator proxy config: lws otherwise silently uses the http_proxy env var.
     // A non-null http_proxy_address disables that env-var fallback ("" means no proxy).
-    auto ws_proxy_addr = ws_proxy_address();
-    SIHD_UNEXPECTED_RETURN(ws_proxy_addr);
-    if (proxy.disabled || !ws_proxy_addr->empty())
-        ctx_info.http_proxy_address = ws_proxy_addr->c_str();
+    auto selected_proxy = this->ws_proxy();
+    SIHD_UNEXPECTED_RETURN(selected_proxy);
+    if (proxy.disabled || !selected_proxy->address.empty())
+    {
+        ctx_info.http_proxy_address = selected_proxy->address.c_str();
+        ctx_info.http_proxy_port = selected_proxy->port;
+    }
     // else: leave http_proxy_address null so lws uses the env proxy
 
     ws.context.reset(lws_create_context(&ctx_info));

@@ -17,8 +17,9 @@ namespace
 
 pybind11::object & error_type()
 {
-    static pybind11::object type = pybind11::reinterpret_steal<pybind11::object>(
-        PyErr_NewException("sihd.Error", PyExc_RuntimeError, nullptr));
+    // never destroyed: the end of the interpreter forbids releasing a python object
+    static auto & type = *new pybind11::object(
+        pybind11::reinterpret_steal<pybind11::object>(PyErr_NewException("sihd.Error", PyExc_RuntimeError, nullptr)));
     return type;
 }
 

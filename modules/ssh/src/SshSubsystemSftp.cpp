@@ -190,6 +190,7 @@ struct SshSubsystemSftp::Impl
 
         void handle_remove(sftp_client_message_struct *msg);
         void handle_rename(sftp_client_message_struct *msg);
+        void handle_extended(sftp_client_message_struct *msg);
         void handle_setstat(sftp_client_message_struct *msg);
         void handle_readlink(sftp_client_message_struct *msg);
         void handle_symlink(sftp_client_message_struct *msg);
@@ -339,7 +340,12 @@ bool SshSubsystemSftp::forward_output()
         }
         sftp_client_message msg = sftp_get_client_message(_impl_ptr->sftp);
         if (msg == nullptr)
+        {
+            // libssh dropped the request with its id: closing is the only answer the client can get
+            SIHD_LOG(warning, "SshSubsystemSftp: refused request: {}", ssh_get_error(_impl_ptr->sftp->session));
+            _impl_ptr->running = false;
             return false;
+        }
         _impl_ptr->handle_message(msg);
         sftp_client_message_free(msg);
     }
@@ -476,6 +482,9 @@ void SshSubsystemSftp::Impl::handle_message(sftp_client_message_struct *msg)
             break;
         case SSH_FXP_SYMLINK:
             this->handle_symlink(msg);
+            break;
+        case SSH_FXP_EXTENDED:
+            this->handle_extended(msg);
             break;
         default:
             SIHD_LOG(warning, "SshSubsystemSftp: unsupported message type {}", type);
@@ -987,6 +996,21 @@ void SshSubsystemSftp::Impl::handle_rename(sftp_client_message_struct *msg)
     }
 
     reply_status(msg, SSH_FX_OK);
+}
+
+void SshSubsystemSftp::Impl::handle_extended(sftp_client_message_struct *msg)
+{
+    const char *submessage = sftp_client_message_get_submessage(msg);
+    const std::string_view name = submessage != nullptr ? submessage : "";
+
+    // announced by libssh to every client: they prefer it to SSH_FXP_RENAME
+    if (name == "posix-rename@openssh.com")
+    {
+        this->handle_rename(msg);
+        return;
+    }
+    SIHD_LOG(warning, "SshSubsystemSftp: unsupported extension '{}'", name);
+    this->reply_status(msg, SSH_FX_OP_UNSUPPORTED, "Operation not supported");
 }
 
 void SshSubsystemSftp::Impl::handle_setstat(sftp_client_message_struct *msg)

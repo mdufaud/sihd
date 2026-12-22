@@ -27,7 +27,7 @@ jobs:
       VCPKG_ROOT: ${{ github.workspace }}/.vcpkg
       # pinned: the vcpkg scripts and tools are part of every package ABI, following
       # upstream main made the binary cache restore nothing. Same commit in ci.yml
-      VCPKG_COMMIT: ab382686cf11388a92ce46f4d306adb0c0993862
+      VCPKG_COMMIT: e5b8334524e0db40b23cd27094c0501812908b0f
     strategy:
       fail-fast: false
       matrix:

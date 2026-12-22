@@ -355,7 +355,7 @@ conditional_modules = {
         "extlibs": ['pybind11', 'python3'],
         "depends": [],
         "conditional-depends": ['sys', 'core', 'zlib', 'net', 'wifi', 'bt', 'http'],
-        "libs": ["python3.12"],
+        "libs": ["python3.15"],
         "flags": ['-U_FORTIFY_SOURCE', '-Wno-cpp'], # pybind11 requires optimization: FORTIFY breaks -O0
         "clang-flags": ["-Wno-unused-command-line-argument"],
     }
@@ -383,7 +383,7 @@ test_timeout = 120
 def __get_python_libname():
     import subprocess
     # python3-config reports the SYSTEM python suffix, we link vcpkg's python
-    major_minor = "312"
+    major_minor = "315"
     try:
         proc = subprocess.Popen("python3-config --extension-suffix",
                                 shell=True, stdout=subprocess.PIPE)

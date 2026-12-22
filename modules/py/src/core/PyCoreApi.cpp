@@ -39,7 +39,8 @@ struct PySingleChannelHandler
 };
 
 std::mutex g_mutex_channel_handler_map;
-std::map<sihd::core::Channel *, PySingleChannelHandler> g_single_channel_handler_map;
+// never destroyed: the end of the interpreter forbids releasing a python object
+auto & g_single_channel_handler_map = *new std::map<sihd::core::Channel *, PySingleChannelHandler>;
 PyCoreApi::PyChannelHandler g_channel_handler;
 
 // observers may call back into python

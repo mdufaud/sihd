@@ -1,7 +1,8 @@
 diff --git a/lib/core-net/vhost.c b/lib/core-net/vhost.c
+index aac0658..7136e3d 100644
 --- a/lib/core-net/vhost.c
 +++ b/lib/core-net/vhost.c
-@@ -1144,7 +1144,7 @@
+@@ -1144,7 +1144,7 @@ __lws_create_event_pipes(struct lws_context *context)
  		pt = &context->pt[n];
  
  		if (pt->pipe_wsi)
@@ -10,11 +11,3 @@ diff --git a/lib/core-net/vhost.c b/lib/core-net/vhost.c
  
  		wsi = __lws_wsi_create_with_role(context, n, &role_ops_pipe,
  							NULL);
-@@ -1172,7 +1172,6 @@
- 
- 			if (lws_wsi_inject_to_loop(pt, wsi))
- 					goto bail;
--			return 0;
- 		}
- 	}
- 

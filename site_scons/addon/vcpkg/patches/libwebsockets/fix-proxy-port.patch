@@ -1,0 +1,36 @@
+--- a/lib/core-net/client/client.c
++++ b/lib/core-net/client/client.c
+@@ -31,7 +31,7 @@
+ {
+ 	char authstring[96];
+ 	int brackets = 0;
+-	const char *p;
++	char *p;
+ 
+ 	if (!proxy)
+ 		return -1;
+@@ -40,7 +40,7 @@
+ 	if (!strncmp(proxy, "http://", 7))
+ 		proxy += 7;
+ 
+-	p = strrchr(proxy, '@');
++	p = (char *)strrchr(proxy, '@');
+ 	if (p) { /* auth is around */
+ 
+ 		if (lws_ptr_diff_size_t(p, proxy) > sizeof(authstring) - 1)
+@@ -95,6 +95,7 @@
+ 			return -1;
+ 		}
+ 		*ncp++ = '\0';
++		p = ncp;
+ 	}
+ #endif
+ 
+@@ -105,6 +106,7 @@
+ 		return -1;
+ 	}
+ 	if (p) {
++		*p = '\0';
+ 		vhost->http.http_proxy_port = (unsigned int)atoi(p + 1);
+ 	}
+ 

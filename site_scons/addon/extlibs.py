@@ -12,20 +12,20 @@ extlibs = {
     # util
     "cli11": "2.6.1",
     "fmt": "12.1.0",
-    "pcre2": "10.47",
-    "libuuid": "1.0.3#15",
+    "pcre2": "10.50",
+    "libuuid": "1.0.3#17",
     # http
-    "libwebsockets": "4.5.2",
-    "curl": "7.87.0",
-    "openssl": "3.6.4",
-    "libssh": "0.10.6",
-    "libcap": "2.70",
-    "libuv": "1.46.0",
-    "zlib": "1.3.1",
+    "libwebsockets": "4.5.8#1",
+    "curl": "8.24.0",
+    "openssl": "3.5.10",
+    "libssh": "0.12.2#1",
+    "libcap": "2.78",
+    "libuv": "1.53.0",
+    "zlib": "1.4",
     # pcap
-    "libpcap": "1.10.5",
+    "libpcap": "1.10.7",
     # usb
-    "libusb": "1.0.27",
+    "libusb": "1.0.30",
     # gui
     "opengl": "",  # provides GL/gl.h headers for cross-compilation (via opengl-registry)
     "ftxui": "6.1.9",
@@ -33,15 +33,15 @@ extlibs = {
     "ncurses": "6.5#3", # ncursesw
     "libxcrypt": "4.5.2", # fixes a compilation issue with imgui
     # bindings
-    "pybind11": "3.0.1",
+    "pybind11": "3.1.0",
     # compressing utility
-    "libzip": "1.7.3",
+    "libzip": "1.11.4",
     # other
     "libjpeg": "9d",
     "lua": "5.3.5-5",
     "luabridge3": "3.0-rc12",
     # sys (linux)
-    "dbus": "1.16.2#2",
+    "dbus": "1.16.6",
 }
 
 # glfw needs: libxi-dev libxinerama-dev libxcursor-dev xorg libglu1-mesa pkg-config
@@ -98,7 +98,7 @@ extlibs_skip_android = [
     "glfw3",
 ]
 
-vcpkg_baseline = "04a9d8e5212d01ee1dd9478eadd9caade4f8b0d4"
+vcpkg_baseline = "e5b8334524e0db40b23cd27094c0501812908b0f"
 
 # Declarative overlays over stock vcpkg ports (replaces hand-written overlay-ports/).
 # Schema: patches / remove_patches / manifest / files / recipe_patches (see sbt/vcpkg/patches.py).
@@ -106,20 +106,16 @@ vcpkg_ports = {
     "dbus": {
         "patches": ["patches/dbus/static-library.patch", "patches/dbus/flat-headers.patch"],
         "remove_patches": ["session-socket-dir.diff"],
-        "manifest": {"port-version": 2, "default-features": []},
+        "manifest": {"default-features": []},
         "recipe_patches": ["patches/dbus/recipe.patch", "patches/dbus/static-linkage.patch"],
     },
     "libwebsockets": {
         "patches": [
             "patches/libwebsockets/mingw-pthreads.patch",
             "patches/libwebsockets/fix-smp-event-pipes.patch",
-            "patches/libwebsockets/fix-gcc15-const.patch",
+            "patches/libwebsockets/fix-proxy-port.patch",
         ],
-        "manifest": {"version-semver": "4.5.2"},
         "recipe_patches": ["patches/libwebsockets/recipe.patch"],
-    },
-    "libcap": {
-        "recipe_patches": ["patches/libcap/recipe.patch"],
     },
     "cli11": {
         # header-only like the distro packages, so a system cli11 links the same way
@@ -131,7 +127,6 @@ vcpkg_ports = {
     },
     "python3": {
         "files": {"files/python3/0012-force-disable-modules.patch": "0012-force-disable-modules.patch"},
-        "patches": ["patches/python3/no-checksharedmods.patch"],
         "recipe_patches": ["patches/python3/recipe.patch"],
     },
     "lua": {
@@ -163,13 +158,20 @@ vcpkg_ports = {
         "recipe_patches": ["patches/libzip/recipe.patch"],
     },
     # glfw3/sdl3 probe X11/Wayland headers with cmake FindX11 at configure time
-    # without declaring them: on cross-linux the two-phase foundation install can
+    # without declaring them all: on cross-linux the two-phase foundation install can
     # be torn down mid-plan before they configure. Declaring the deps here pins
     # the ordering in vcpkg's graph (no-op ports on native linux).
     "glfw3": {
         "recipe_patches": ["patches/glfw3/recipe.patch"],
     },
     "sdl3": {
+        # imgui needs windows and input only: the stock defaults also build the audio, udev and io_uring backends
+        "manifest": {
+            "default-features": [
+                {"name": "wayland", "platform": "linux"},
+                {"name": "x11", "platform": "linux"},
+            ],
+        },
         "recipe_patches": ["patches/sdl3/recipe.patch"],
     },
 }

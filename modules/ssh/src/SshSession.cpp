@@ -5,6 +5,7 @@
 #include <sihd/ssh/SshSession.hpp>
 #include <sihd/ssh/utils.hpp>
 #include <sihd/sys/LineReader.hpp>
+#include <sihd/sys/fs.hpp>
 #include <sihd/sys/platform.hpp>
 #include <sihd/util/Logger.hpp>
 
@@ -62,6 +63,8 @@ struct SshSession::Impl
 {
         ssh_session_struct *ssh_session_ptr {nullptr};
         bool auth_none_once {false};
+        bool process_config {true};
+        std::string ssh_dir;
         void *userdata {nullptr};
 };
 
@@ -121,6 +124,19 @@ Result<void> SshSession::fast_connect(const SshSession::ConnectOptions & options
 
 Result<void> SshSession::connect()
 {
+    // libssh reads ~/.ssh/config whatever the ssh dir is
+    if (_impl_ptr->process_config && !_impl_ptr->ssh_dir.empty())
+    {
+        for (const std::string & path : {fs::combine(_impl_ptr->ssh_dir, "config"), std::string("/etc/ssh/ssh_config")})
+        {
+            if (ssh_options_parse_config(_impl_ptr->ssh_session_ptr, path.c_str()) != SSH_OK)
+                return std::unexpected(Error(_impl_ptr->ssh_session_ptr,
+                                             "could not read config '{}': {}",
+                                             path,
+                                             ssh_error_str(_impl_ptr->ssh_session_ptr)));
+        }
+    }
+
     int status = 0;
     while ((status = ssh_connect(_impl_ptr->ssh_session_ptr)) == SSH_AGAIN)
         ;
@@ -357,12 +373,18 @@ Result<void> SshSession::set_verbosity(int verbosity)
 
 Result<void> SshSession::set_process_config(bool enable)
 {
-    return set_ssh_option(_impl_ptr->ssh_session_ptr, "process_config", SSH_OPTIONS_PROCESS_CONFIG, &enable);
+    auto set = set_ssh_option(_impl_ptr->ssh_session_ptr, "process_config", SSH_OPTIONS_PROCESS_CONFIG, &enable);
+    if (set)
+        _impl_ptr->process_config = enable;
+    return set;
 }
 
 Result<void> SshSession::set_ssh_dir(ZStringView path)
 {
-    return set_ssh_option(_impl_ptr->ssh_session_ptr, "ssh_dir", SSH_OPTIONS_SSH_DIR, path.c_str());
+    auto set = set_ssh_option(_impl_ptr->ssh_session_ptr, "ssh_dir", SSH_OPTIONS_SSH_DIR, path.c_str());
+    if (set)
+        _impl_ptr->ssh_dir = path;
+    return set;
 }
 
 Result<void> SshSession::set_timeout(int seconds)
@@ -438,6 +460,8 @@ void SshSession::delete_session()
         ssh_free(_impl_ptr->ssh_session_ptr);
         _impl_ptr->ssh_session_ptr = nullptr;
         _impl_ptr->auth_none_once = false;
+        _impl_ptr->process_config = true;
+        _impl_ptr->ssh_dir.clear();
     }
 }
 

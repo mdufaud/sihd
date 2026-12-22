@@ -4,9 +4,9 @@ Import('env')
 
 builder = env.builder()
 
-# vcpkg installs python headers in a versioned subdirectory (e.g. python3.12/)
+# vcpkg installs python headers in a versioned subdirectory (e.g. python3.15/)
 # that is not in the default CPPPATH - add it so pybind11 can find Python.h
-python_include = join(builder.build_extlib_hdr_path, "python3.12")
+python_include = join(builder.build_extlib_hdr_path, "python3.15")
 if exists(python_include):
     env.AppendUnique(CPPPATH=[python_include])
 

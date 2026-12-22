@@ -167,7 +167,8 @@ Array<T> array_py_reversed(const Array<T> & self)
 }
 
 std::mutex g_service_obs_mutex;
-std::multimap<ServiceController *, std::unique_ptr<PyServiceObserver>> g_service_observers;
+// never destroyed: the end of the interpreter forbids releasing a python object
+auto & g_service_observers = *new std::multimap<ServiceController *, std::unique_ptr<PyServiceObserver>>;
 
 void __attribute__((constructor)) premain()
 {
