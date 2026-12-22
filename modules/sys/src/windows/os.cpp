@@ -43,6 +43,7 @@ using _NtQuerySystemInformation = NTSTATUS(WINAPI *)(SYSTEM_INFORMATION_CLASS, P
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/Result.hpp>
 #include <sihd/util/Splitter.hpp>
+#include <sihd/util/ansi.hpp>
 #include <sihd/util/str.hpp>
 
 #include "internal/nt_dll.hpp"
@@ -147,7 +148,7 @@ Result<FdType> fd_type(int fd)
         case FILE_TYPE_DISK:
             return FdType::regular;
         case FILE_TYPE_CHAR:
-            return _isatty(fd) != 0 ? FdType::tty : FdType::unknown;
+            return is_tty(fd) ? FdType::tty : FdType::unknown;
         case FILE_TYPE_PIPE:
             return FdType::pipe;
         default:
@@ -162,7 +163,7 @@ bool is_regular(int fd)
 
 bool is_tty(int fd)
 {
-    return _isatty(fd) != 0;
+    return ansi::is_tty(fd);
 }
 
 bool is_pipe(int fd)

@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 
 #include <sihd/sys/console.hpp>
+#include <sihd/sys/os.hpp>
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/build.hpp>
 
@@ -88,7 +89,7 @@ TEST_F(TestConsole, test_console_enable_vt)
 {
     if constexpr (build::is_windows)
     {
-        if (console::is_interactive() == false)
+        if (os::is_tty(1) == false)
             GTEST_SKIP() << "requires a console";
     }
     EXPECT_TRUE(console::enable_vt(1).has_value());

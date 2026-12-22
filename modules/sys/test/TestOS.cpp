@@ -136,6 +136,15 @@ TEST_F(TestOs, test_os_fd_type)
     EXPECT_FALSE(os::is_tty(-1));
 }
 
+TEST_F(TestOs, test_os_fd_null_device)
+{
+    File file;
+    ASSERT_TRUE(file.open(build::is_windows ? "NUL" : "/dev/null", "r"));
+
+    EXPECT_EQ(os::fd_type(file.fd()), os::FdType::unknown);
+    EXPECT_FALSE(os::is_tty(file.fd()));
+}
+
 TEST_F(TestOs, test_os_fd_dup)
 {
     File file;

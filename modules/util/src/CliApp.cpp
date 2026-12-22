@@ -34,15 +34,10 @@ constexpr std::string_view completion_flag = "--generate-bash-completion";
 constexpr std::string_view
     completion_tip = "enable bash completion with:\n\tsource <({} --generate-bash-completion{})\n";
 
-bool stdout_is_tty()
-{
-    return isatty(fileno(stdout)) != 0;
-}
-
 // the loader command instead of the script when a terminal reads the dump flag: true when printed
 bool print_completion_tip(const std::vector<std::string> & args, const char *program)
 {
-    if (stdout_is_tty() == false)
+    if (ansi::is_tty(fileno(stdout)) == false)
         return false;
     for (const std::string & arg : args)
     {

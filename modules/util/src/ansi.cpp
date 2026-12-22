@@ -6,8 +6,26 @@
 #include <sihd/util/ansi.hpp>
 #include <sihd/util/build.hpp>
 
+#if defined(__SIHD_WINDOWS__)
+# include <io.h>
+# include <windows.h>
+#endif
+
 namespace sihd::util::ansi
 {
+
+bool is_tty(int fd)
+{
+#if defined(__SIHD_WINDOWS__)
+    if (fd < 0)
+        return false;
+    // _isatty also takes NUL and the serial ports for a terminal
+    DWORD mode = 0;
+    return GetConsoleMode(reinterpret_cast<HANDLE>(_get_osfhandle(fd)), &mode) != FALSE;
+#else
+    return ::isatty(fd) != 0;
+#endif
+}
 
 std::string fmt(std::string_view str, const char *attr)
 {
@@ -39,7 +57,7 @@ bool color_supported(FILE *output)
     }
     else
     {
-        if (!isatty(fileno(output)))
+        if (!is_tty(fileno(output)))
             return false;
         const char *term_env = ::getenv("TERM");
 

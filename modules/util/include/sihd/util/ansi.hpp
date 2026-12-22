@@ -82,8 +82,10 @@ inline constexpr const char *SCROLL_DOWN = __ESC "[T";
 
 } // namespace attr
 
+bool is_tty(int fd);
+
 // True when ANSI color escapes will be rendered on the given output: honors NO_COLOR /
-// CLICOLOR_FORCE, TERM and isatty; on Android the terminal bridge UI renders ANSI
+// CLICOLOR_FORCE, TERM and is_tty; on Android the terminal bridge UI renders ANSI
 bool color_supported(FILE *output = stderr);
 
 std::string fmt(std::string_view str, const char *attr);

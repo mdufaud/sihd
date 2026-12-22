@@ -6,6 +6,7 @@
 
 #include <sihd/sys/console.hpp>
 #include <sihd/sys/os.hpp>
+#include <sihd/util/Defer.hpp>
 #include <sihd/util/Error.hpp>
 #include <sihd/util/Logger.hpp>
 
@@ -33,9 +34,26 @@ HANDLE handle_from_fd(int fd)
 
 Result<WindowSize> size(int fd)
 {
-    const HANDLE handle = handle_from_fd(fd);
+    HANDLE screen = INVALID_HANDLE_VALUE;
+    Defer close_screen([&screen] {
+        if (screen != INVALID_HANDLE_VALUE)
+            CloseHandle(screen);
+    });
     CONSOLE_SCREEN_BUFFER_INFO info;
-    if (handle == INVALID_HANDLE_VALUE || GetConsoleScreenBufferInfo(handle, &info) == FALSE)
+    BOOL found = GetConsoleScreenBufferInfo(handle_from_fd(fd), &info);
+    // only the output side of a console has a size
+    if (!found && os::is_tty(fd))
+    {
+        screen = CreateFileA("CONOUT$",
+                             GENERIC_READ | GENERIC_WRITE,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             nullptr,
+                             OPEN_EXISTING,
+                             0,
+                             nullptr);
+        found = GetConsoleScreenBufferInfo(screen, &info);
+    }
+    if (!found)
         return std::unexpected(
             Error(ErrorCode::not_supported, "could not get console window size: {}", os::last_error_str()));
     return WindowSize {info.srWindow.Right - info.srWindow.Left + 1, info.srWindow.Bottom - info.srWindow.Top + 1};
@@ -43,7 +61,7 @@ Result<WindowSize> size(int fd)
 
 bool is_interactive()
 {
-    return _isatty(_fileno(stdin)) != 0;
+    return os::is_tty(_fileno(stdin));
 }
 
 void set_output_utf8()

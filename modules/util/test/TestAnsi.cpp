@@ -59,6 +59,28 @@ TEST_F(TestAnsi, test_color_supported)
     unset_env("CLICOLOR_FORCE");
 }
 
+TEST_F(TestAnsi, test_null_device_is_not_a_terminal)
+{
+    if constexpr (build::is_android)
+        GTEST_SKIP() << "the terminal bridge renders ansi on every output";
+
+    const char *previous_term = ::getenv("TERM");
+    const std::string saved_term = previous_term != nullptr ? previous_term : "";
+    unset_env("NO_COLOR");
+    unset_env("CLICOLOR_FORCE");
+    set_env("TERM", "xterm");
+    FILE *null_device = fopen(build::is_windows ? "NUL" : "/dev/null", "w");
+    ASSERT_NE(null_device, nullptr);
+
+    EXPECT_FALSE(ansi::color_supported(null_device));
+
+    fclose(null_device);
+    if (previous_term != nullptr)
+        set_env("TERM", saved_term.c_str());
+    else
+        unset_env("TERM");
+}
+
 TEST_F(TestAnsi, test_term_colors)
 {
     // the escape sequences are built in memory - no tty needed to verify them
