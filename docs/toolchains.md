@@ -76,8 +76,6 @@ ls /proc/sys/fs/binfmt_misc                               # qemu-aarch64, qemu-a
 
 A qemu outside `/usr/bin` needs its own `/etc/binfmt.d` entry with the `F` flag. Without root, register inside a user namespace for one run, see [sbt cross-compilation](../site_scons/sbt/docs/cross-compilation.md).
 
-wine 11.22 refuses a shared `LockFileEx` on a write-only handle with `Access denied`, so `TestFileMutex.test_filemutex_shared` fails under it; wine 10.0 passes the same binary.
-
 ## Android
 
 The `android` target of the script installs the JDK, Gradle and the Android SDK packages: `platform-tools`, `platforms;android-36`, `build-tools;36.0.0`, `ndk;28.0.13004108`, `emulator` and `system-images;android-35;google_apis;x86_64`. It stops on `sdkmanager --licenses` for you to read and accept the licenses.

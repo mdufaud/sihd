@@ -450,6 +450,11 @@ TEST_F(TestFile, test_file_open_tmp)
     auto wrote = file.write("tmp", 3);
     ASSERT_TRUE(wrote.has_value());
     EXPECT_EQ(wrote.value(), 3u);
+
+    ASSERT_TRUE(file.seek_begin(0).has_value());
+    std::string content;
+    ASSERT_TRUE(file.read(content, 10).has_value());
+    EXPECT_EQ(content, "tmp");
 }
 
 TEST_F(TestFile, test_file_read_to_string)

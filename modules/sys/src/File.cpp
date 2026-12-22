@@ -276,7 +276,7 @@ Result<void> File::open_tmp(const std::string & prefix, bool write_binary, const
     int fd = mkstemps(path, (int)suffix.size());
     if (fd < 0)
         return std::unexpected(Error::from_errno("could not open temporary file"));
-    FILE *opened = fdopen(fd, write_binary ? "wb" : "w");
+    FILE *opened = fdopen(fd, write_binary ? "w+b" : "w+");
     if (opened == nullptr)
     {
         auto error = Error::from_errno("could not open temporary file");
@@ -298,7 +298,8 @@ Result<void> File::open_tmp(const std::string & prefix, bool write_binary, const
     {
         for (size_t i = 0; i < 6; ++i)
             path[prefix.size() + i] = charset[dist(gen)];
-        FILE *opened = fopen(path, write_binary ? "wbx" : "wx");
+        // read and write, as mkstemps does
+        FILE *opened = fopen(path, write_binary ? "w+bx" : "w+x");
         if (opened != nullptr)
         {
             auto replaced = this->_replace_stream(opened, path);
