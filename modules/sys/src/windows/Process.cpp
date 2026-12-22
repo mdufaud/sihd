@@ -1,6 +1,7 @@
 #include <winsock2.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstdio>
 #include <stdexcept>
@@ -66,7 +67,7 @@ std::pair<HANDLE, HANDLE> make_pipe()
     HANDLE rw;
     SECURITY_ATTRIBUTES saAttr;
 
-    // locked-down default: no inheritance, read end non-blocking; call sites opt in when they need otherwise
+    // never inheritable: a child gets duplicates made at spawn; read end non-blocking
     saAttr.nLength = sizeof(SECURITY_ATTRIBUTES);
     saAttr.bInheritHandle = FALSE;
     saAttr.lpSecurityDescriptor = NULL;
@@ -92,20 +93,24 @@ void make_read_blocking(HANDLE fd_read)
     SetNamedPipeHandleState(fd_read, &mode, NULL, NULL);
 }
 
-void make_read_inheritable(HANDLE fd_read)
-{
-    SetHandleInformation(fd_read, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
-}
-
 void make_write_nonblocking(HANDLE fd_write)
 {
     DWORD mode = PIPE_NOWAIT;
     SetNamedPipeHandleState(fd_write, &mode, NULL, NULL);
 }
 
-void make_write_inheritable(HANDLE fd_write)
+// nullptr without a source. INVALID_HANDLE_VALUE is also the pseudo handle of the current process
+HANDLE inheritable_duplicate(HANDLE source, std::vector<HANDLE> & duplicates)
 {
-    SetHandleInformation(fd_write, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT);
+    if (source == nullptr || source == INVALID_HANDLE_VALUE)
+        return nullptr;
+
+    const HANDLE self = GetCurrentProcess();
+    HANDLE duplicate = nullptr;
+    if (DuplicateHandle(self, source, self, &duplicate, 0, TRUE, DUPLICATE_SAME_ACCESS) == 0)
+        return nullptr;
+    duplicates.emplace_back(duplicate);
+    return duplicate;
 }
 
 bool read_pipe_into_callback(HANDLE fd, std::function<void(std::string_view)> fun)
@@ -258,15 +263,12 @@ void StdFdWrapper::close()
 void StdFdWrapper::redirect_to(std::function<void(std::string_view)> && fun)
 {
     this->add_pipe();
-    // child writes its stdout/stderr into the pipe; the parent peeks the read end (left non-blocking)
-    make_write_inheritable(this->fd_write);
     this->fun = std::move(fun);
 }
 
 void StdFdWrapper::redirect_to(std::string & output)
 {
     this->add_pipe();
-    make_write_inheritable(this->fd_write);
     this->fun = [&output](std::string_view buffer) {
         output.append(buffer);
     };
@@ -283,23 +285,22 @@ bool StdFdWrapper::redirect_to_file(const std::string & path, bool append, mode_
 #pragma message("TODO CreateFile permissions in windows")
     (void)open_mode;
     this->fun = nullptr;
-    SECURITY_ATTRIBUTES sec_attr;
-    sec_attr.nLength = sizeof(sec_attr);
-    sec_attr.lpSecurityDescriptor = NULL;
-    sec_attr.bInheritHandle = TRUE;
-    this->fd_write = CreateFile(path.c_str(),
-                                GENERIC_WRITE,
-                                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                                &sec_attr,
-                                (append ? OPEN_ALWAYS : CREATE_ALWAYS),
-                                FILE_ATTRIBUTE_NORMAL,
-                                NULL);
-    const bool success = this->fd_write != nullptr;
-    if (success)
-        this->action = append ? FileAppend : File;
-    else
+    // FILE_APPEND_DATA alone: every write goes to the end of the file
+    HANDLE handle = CreateFile(path.c_str(),
+                               append ? FILE_APPEND_DATA : GENERIC_WRITE,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               nullptr,
+                               (append ? OPEN_ALWAYS : CREATE_ALWAYS),
+                               FILE_ATTRIBUTE_NORMAL,
+                               NULL);
+    if (handle == INVALID_HANDLE_VALUE)
+    {
         SIHD_LOG(error, "Process: could not open output file: {}", path);
-    return success;
+        return false;
+    }
+    this->fd_write = handle;
+    this->action = append ? FileAppend : File;
+    return true;
 }
 
 struct PipeWrapper
@@ -517,8 +518,7 @@ Process & Process::stdin_from(const std::string & input)
     if (std_in.fd_write == nullptr)
     {
         std_in.add_pipe();
-        // child reads this end as its stdin: it must be inherited and blocking (the parent keeps the write end)
-        make_read_inheritable(std_in.fd_read);
+        // child reads this end as its stdin: it must be blocking (the parent keeps the write end)
         make_read_blocking(std_in.fd_read);
         make_write_nonblocking(std_in.fd_write);
     }
@@ -544,14 +544,10 @@ Process & Process::stdin_from(FileDescType fd)
 bool Process::stdin_from_file(const std::string & path)
 {
     this->_check_stdin_replaceable();
-    SECURITY_ATTRIBUTES sec_attr;
-    sec_attr.nLength = sizeof(sec_attr);
-    sec_attr.lpSecurityDescriptor = NULL;
-    sec_attr.bInheritHandle = TRUE;
     HANDLE handle = CreateFile(path.c_str(),
                                GENERIC_READ,
                                FILE_SHARE_READ,
-                               &sec_attr,
+                               nullptr,
                                OPEN_EXISTING,
                                FILE_ATTRIBUTE_NORMAL,
                                NULL);
@@ -591,9 +587,7 @@ Process & Process::stdout_to(FileDescType fd)
 Process & Process::stdout_to(Process & proc)
 {
     _impl->pipe.std_out.add_pipe();
-    // child writes the write end, proc reads the read end as stdin: both inherited, read end blocking
-    make_write_inheritable(_impl->pipe.std_out.fd_write);
-    make_read_inheritable(_impl->pipe.std_out.fd_read);
+    // child writes the write end, proc reads the read end as stdin: read end blocking
     make_read_blocking(_impl->pipe.std_out.fd_read);
     proc.stdin_from(_impl->pipe.std_out.fd_read);
     _impl->pipe.std_out.zero_fd_read();
@@ -632,9 +626,7 @@ Process & Process::stderr_to(FileDescType fd)
 Process & Process::stderr_to(Process & proc)
 {
     _impl->pipe.std_err.add_pipe();
-    // child writes the write end, proc reads the read end as stdin: both inherited, read end blocking
-    make_write_inheritable(_impl->pipe.std_err.fd_write);
-    make_read_inheritable(_impl->pipe.std_err.fd_read);
+    // child writes the write end, proc reads the read end as stdin: read end blocking
     make_read_blocking(_impl->pipe.std_err.fd_read);
     proc.stdin_from(_impl->pipe.std_err.fd_read);
     _impl->pipe.std_err.zero_fd_read();
@@ -661,29 +653,6 @@ Result<void> Process::_do_child_process(const std::vector<const char *> & argv)
     if (_fun_to_execute)
         return std::unexpected(Error(ErrorCode::not_supported, "set_function is not supported on windows (no fork)"));
 
-    STARTUPINFO start_info;
-    BOOL success = FALSE;
-
-    ZeroMemory(&start_info, sizeof(STARTUPINFO));
-    start_info.cb = sizeof(STARTUPINFO);
-
-    if (_impl->pipe.std_in.fd_read != nullptr)
-        start_info.hStdInput = _impl->pipe.std_in.fd_read;
-    else if (_impl->pipe.std_in.action != Close)
-        start_info.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-
-    if (_impl->pipe.std_out.fd_write != nullptr)
-        start_info.hStdOutput = _impl->pipe.std_out.fd_write;
-    else if (_impl->pipe.std_out.action != Close)
-        start_info.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
-
-    if (_impl->pipe.std_err.fd_write != nullptr)
-        start_info.hStdError = _impl->pipe.std_err.fd_write;
-    else if (_impl->pipe.std_err.action != Close)
-        start_info.hStdError = GetStdHandle(STD_ERROR_HANDLE);
-
-    start_info.dwFlags |= STARTF_USESTDHANDLES;
-
     std::vector<std::string_view> arguments;
     for (const char *arg : argv)
     {
@@ -691,24 +660,84 @@ Result<void> Process::_do_child_process(const std::vector<const char *> & argv)
             break;
         arguments.emplace_back(arg);
     }
+    auto program = internal::program_path(arguments.front());
+    SIHD_UNEXPECTED_RETURN(program);
+
+    // only the duplicates made here are inheritable, and the handle list gives them to this child only
+    std::vector<HANDLE> inherited;
+    Defer close_inherited([&inherited] {
+        for (HANDLE handle : inherited)
+            CloseHandle(handle);
+    });
+    STARTUPINFOEXA start_info;
+    ZeroMemory(&start_info, sizeof(start_info));
+    start_info.StartupInfo.cb = sizeof(start_info);
+    start_info.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+
+    const std::array<std::pair<HANDLE, HANDLE *>, 3> streams {{
+        {_impl->pipe.std_in.fd_read, &start_info.StartupInfo.hStdInput},
+        {_impl->pipe.std_out.fd_write, &start_info.StartupInfo.hStdOutput},
+        {_impl->pipe.std_err.fd_write, &start_info.StartupInfo.hStdError},
+    }};
+    const std::array<FileDescAction, 3> actions {_impl->pipe.std_in.action,
+                                                 _impl->pipe.std_out.action,
+                                                 _impl->pipe.std_err.action};
+    constexpr std::array<DWORD, 3> parent_streams {STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
+    for (size_t i = 0; i < streams.size(); ++i)
+    {
+        const auto & [redirected, target] = streams[i];
+        if (redirected != nullptr)
+        {
+            *target = inheritable_duplicate(redirected, inherited);
+            if (*target == nullptr)
+                return std::unexpected(
+                    Error(io_error, "could not give a handle to the child: {}", os::last_error_str()));
+        }
+        else if (actions[i] != Close)
+            *target = inheritable_duplicate(GetStdHandle(parent_streams[i]), inherited);
+    }
+
+    std::vector<char> attributes;
+    if (!inherited.empty())
+    {
+        SIZE_T attributes_size = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &attributes_size);
+        attributes.resize(attributes_size);
+        const auto list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributes.data());
+        if (InitializeProcThreadAttributeList(list, 1, 0, &attributes_size) == 0)
+            return std::unexpected(Error(io_error, "{}", os::last_error_str()));
+        start_info.lpAttributeList = list;
+    }
+    Defer delete_attributes([&start_info] {
+        if (start_info.lpAttributeList != nullptr)
+            DeleteProcThreadAttributeList(start_info.lpAttributeList);
+    });
+    if (start_info.lpAttributeList != nullptr
+        && UpdateProcThreadAttribute(start_info.lpAttributeList,
+                                     0,
+                                     PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                     inherited.data(),
+                                     inherited.size() * sizeof(HANDLE),
+                                     nullptr,
+                                     nullptr)
+               == 0)
+        return std::unexpected(Error(io_error, "{}", os::last_error_str()));
+
     std::string cmd_line = internal::command_line(arguments);
-
     const std::string env_block = internal::to_windows_block(_env);
-
-    const DWORD creation_flags = 0;
 
     PROCESS_INFORMATION procinfo;
     ZeroMemory(&procinfo, sizeof(PROCESS_INFORMATION));
-    success = CreateProcess(NULL,
-                            cmd_line.data(),
-                            NULL,
-                            NULL,
-                            TRUE,
-                            creation_flags,
-                            env_block.empty() ? NULL : (LPVOID)env_block.data(),
-                            _chdir.empty() ? NULL : _chdir.data(),
-                            &start_info,
-                            &procinfo);
+    const BOOL success = CreateProcessA(program->c_str(),
+                                        cmd_line.data(),
+                                        nullptr,
+                                        nullptr,
+                                        inherited.empty() ? FALSE : TRUE,
+                                        EXTENDED_STARTUPINFO_PRESENT,
+                                        env_block.empty() ? nullptr : const_cast<char *>(env_block.data()),
+                                        _chdir.empty() ? nullptr : _chdir.data(),
+                                        &start_info.StartupInfo,
+                                        &procinfo);
 
     if (!success)
         return std::unexpected(Error(ErrorCode::io_error, "{}", os::last_error_str()));

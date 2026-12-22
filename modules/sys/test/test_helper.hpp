@@ -2,16 +2,16 @@
 #define __SIHD_SYS_TEST_HELPER_HPP__
 
 #include <array>
-#include <optional>
 #include <string>
 #include <string_view>
 
 #include <fmt/format.h>
 
-#include <sihd/sys/env.hpp>
 #include <sihd/sys/fs.hpp>
 #include <sihd/sys/platform.hpp>
 #include <sihd/sys/program.hpp>
+
+#include "env/ScopedEnv.hpp"
 
 #if defined(__SIHD_WINDOWS__)
 # include <winsock2.h>
@@ -41,32 +41,6 @@ inline std::string helper_path()
 {
     return bin_path("sihd_sys_test_helper");
 }
-
-struct ScopedEnv
-{
-        ScopedEnv(const std::string & name, const std::optional<std::string> & value): _name(name)
-        {
-            _previous = sihd::sys::env::get(name);
-            if (value.has_value())
-                (void)sihd::sys::env::set(name, *value);
-            else
-                (void)sihd::sys::env::unset(name);
-        }
-
-        ~ScopedEnv()
-        {
-            if (_previous.has_value())
-                (void)sihd::sys::env::set(_name, *_previous);
-            else
-                (void)sihd::sys::env::unset(_name);
-        }
-
-        ScopedEnv(const ScopedEnv &) = delete;
-        ScopedEnv & operator=(const ScopedEnv &) = delete;
-
-        std::string _name;
-        std::optional<std::string> _previous;
-};
 
 #if defined(__SIHD_WINDOWS__)
 

@@ -1,9 +1,9 @@
+#include "remote_log.hpp"
+
 #include <string>
 
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/str.hpp>
-
-#include "remote_log.hpp"
 
 using namespace sihd::util;
 

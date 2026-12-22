@@ -1,3 +1,5 @@
+#include <windows.h>
+
 #include <algorithm>
 
 #include <fmt/format.h>
@@ -5,6 +7,7 @@
 
 #include <sihd/sys/os.hpp>
 #include <sihd/sys/windows/registry.hpp>
+#include <sihd/util/Defer.hpp>
 #include <sihd/util/Logger.hpp>
 
 namespace test
@@ -161,6 +164,28 @@ TEST_F(TestRegistry, test_move)
     _key = std::move(moved);
     EXPECT_TRUE(_key.is_open());
     EXPECT_FALSE(moved.is_open());
+}
+
+TEST_F(TestRegistry, test_remove_refuses_an_empty_path)
+{
+    // the hive is redirected to the test key: the empty path can only wipe this sandbox
+    HKEY sandbox = nullptr;
+    ASSERT_EQ(RegOpenKeyExA(HKEY_CURRENT_USER, _path.c_str(), 0, KEY_ALL_ACCESS, &sandbox), ERROR_SUCCESS);
+    Defer close_sandbox([sandbox] { RegCloseKey(sandbox); });
+    ASSERT_EQ(RegOverridePredefKey(HKEY_CURRENT_USER, sandbox), ERROR_SUCCESS);
+    Defer restore_hive([] { RegOverridePredefKey(HKEY_CURRENT_USER, nullptr); });
+    registry::Key canary;
+    ASSERT_TRUE(canary.create(registry::Hive::current_user, "canary").has_value());
+    canary.close();
+    ASSERT_TRUE(registry::remove(registry::Hive::current_user, "canary").has_value());
+    ASSERT_FALSE(canary.open(registry::Hive::current_user, "canary").has_value());
+    ASSERT_TRUE(_key.set_u32("kept", 1).has_value());
+
+    const auto removed = registry::remove(registry::Hive::current_user, "");
+
+    ASSERT_FALSE(removed.has_value());
+    EXPECT_EQ(removed.error().code, ErrorCode::invalid_argument);
+    EXPECT_EQ(_key.u32("kept").value_or(0), 1u);
 }
 
 } // namespace test

@@ -75,8 +75,17 @@ bool read_side_shut_down([[maybe_unused]] int err)
 #endif
 }
 
-// winsock fails a receive once the read side is shut down, posix reads the end of the stream
-Result<size_t> receive_call(std::string_view op, auto && syscall)
+bool datagram_truncated([[maybe_unused]] int err)
+{
+#if !defined(__SIHD_WINDOWS__)
+    return false;
+#else
+    return err == WSAEMSGSIZE;
+#endif
+}
+
+// winsock fails where posix reads the end of a stream shut down, or the start of a datagram over the buffer
+Result<size_t> receive_call(std::string_view op, size_t size, auto && syscall)
 {
     auto ret = retry_interrupted(syscall);
     if (ret >= 0)
@@ -84,6 +93,8 @@ Result<size_t> receive_call(std::string_view op, auto && syscall)
     const int err = sihd::sys::os::last_socket_error();
     if (read_side_shut_down(err))
         return 0;
+    if (datagram_truncated(err))
+        return size;
     return std::unexpected(socket_error(op, err));
 }
 
@@ -876,7 +887,7 @@ Result<size_t> Socket::receive(void *data, size_t size)
     if (this->is_open() == false)
         return std::unexpected(closed_socket_error("receive"));
 
-    return receive_call("receive", [&] {
+    return receive_call("receive", size, [&] {
 #if !defined(__SIHD_WINDOWS__)
         return ::recv(_socket, data, size, _rcv_flags);
 #else
@@ -932,7 +943,7 @@ Result<size_t> Socket::receive_from(sockaddr *addr, socklen_t *addr_len, void *d
     if (this->is_open() == false)
         return std::unexpected(closed_socket_error("receive_from"));
 
-    return receive_call("receive_from", [&] {
+    return receive_call("receive_from", size, [&] {
 #if !defined(__SIHD_WINDOWS__)
         return ::recvfrom(_socket, data, size, _rcv_flags, addr, addr_len);
 #else

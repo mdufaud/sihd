@@ -39,6 +39,7 @@ namespace
 struct CopyProgressCtx
 {
         const std::function<bool(uint64_t, uint64_t)> *progress;
+        std::exception_ptr exception;
 };
 
 // FILETIME counts 100ns intervals since 1601-01-01; 0 means the field is not tracked
@@ -57,8 +58,17 @@ COPYFILE2_MESSAGE_ACTION CALLBACK copy_progress_cb(const COPYFILE2_MESSAGE *mess
         const auto & chunk = message->Info.ChunkFinished;
         const uint64_t transferred = chunk.uliTotalBytesTransferred.QuadPart;
         const uint64_t total = chunk.uliTotalFileSize.QuadPart;
-        if (!(*ctx->progress)(transferred, total))
-            return COPYFILE2_PROGRESS_CANCEL; // CopyFile2 then removes the partial destination
+        // an exception must not unwind through CopyFile2: cancel, then rethrow from the caller
+        try
+        {
+            if (!(*ctx->progress)(transferred, total))
+                return COPYFILE2_PROGRESS_CANCEL; // CopyFile2 then removes the partial destination
+        }
+        catch (...)
+        {
+            ctx->exception = std::current_exception();
+            return COPYFILE2_PROGRESS_CANCEL;
+        }
     }
     return COPYFILE2_PROGRESS_CONTINUE;
 }
@@ -283,6 +293,13 @@ std::vector<std::string> children(const std::string & path)
 namespace
 {
 
+// junctions, directory links and other reparse points lead outside of the tree
+bool is_reparse_point(const std::string & path)
+{
+    const DWORD attributes = GetFileAttributesA(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
 void get_recursive_children(const std::string & path,
                             std::vector<std::string> & children,
                             uint32_t current_depth,
@@ -299,7 +316,7 @@ void get_recursive_children(const std::string & path,
     while (it != end)
     {
         const std::string childpath = it->path().string();
-        if (it->is_directory(ec) && it->is_symlink(ec) == false)
+        if (!is_reparse_point(childpath) && it->is_directory(ec) && it->is_symlink(ec) == false)
         {
             children.push_back(childpath + sep_str());
             get_recursive_children(childpath, children, current_depth + 1, max_depth);
@@ -325,17 +342,20 @@ std::vector<std::string> recursive_children(const std::string & path, uint32_t m
 Result<void> remove_directories(const std::string & path)
 {
     std::string root = path;
-    while (root.size() > 1 && root.back() == sep())
+    // "C:\\" keeps its separator: "C:" is the current directory of the drive
+    while (root.size() > 1 && (root.back() == sep() || root.back() == '/') && root[root.size() - 2] != ':')
         root.pop_back();
-    if (is_symlink(root))
+    if (is_symlink(root) || is_reparse_point(root))
         return std::unexpected(Error(invalid_argument, "'{}' is a link", path));
 
     std::vector<std::string> children = recursive_children(root);
     Result<void> res = {};
     for (auto it = children.rbegin(); it != children.rend(); ++it)
     {
-        // a link to a directory is removed as a directory
-        auto removed = is_dir(*it) ? remove_directory(*it) : remove_file(*it);
+        // a junction or a link to a directory is removed as a directory, even dangling: its target is kept
+        const DWORD attributes = GetFileAttributesA(it->c_str());
+        const bool directory = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        auto removed = directory ? remove_directory(*it) : remove_file(*it);
         if (!removed && res)
             res = std::move(removed);
     }
@@ -380,7 +400,7 @@ Result<void> copy_file(const std::string & from,
         return std::unexpected(
             Error(io_error, "could not create a temporary copy of '{}': {}", to, os::last_error_str()));
 #if defined(_WIN32_WINNT) && _WIN32_WINNT >= 0x0602
-    CopyProgressCtx ctx {progress ? &progress : nullptr};
+    CopyProgressCtx ctx {progress ? &progress : nullptr, nullptr};
 
     COPYFILE2_EXTENDED_PARAMETERS params {};
     params.dwSize = sizeof(params);
@@ -391,6 +411,8 @@ Result<void> copy_file(const std::string & from,
     if (FAILED(hr))
     {
         ::DeleteFileW(wtmp.data());
+        if (ctx.exception)
+            std::rethrow_exception(ctx.exception);
         if (hr == HRESULT_FROM_WIN32(ERROR_REQUEST_ABORTED))
             return std::unexpected(Error(interrupted, "copy '{}' cancelled", from));
         return std::unexpected(

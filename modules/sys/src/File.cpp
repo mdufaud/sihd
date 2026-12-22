@@ -18,6 +18,11 @@
 #include <sihd/util/Result.hpp>
 #include <sihd/util/str.hpp>
 
+#if defined(__SIHD_WINDOWS__)
+# include <io.h>
+# include <windows.h>
+#endif
+
 #if defined(__SIHD_WINDOWS__) or defined(__SIHD_ANDROID__)
 # define fwrite_unlocked fwrite
 # define fputc_unlocked fputc
@@ -96,6 +101,14 @@ ssize_t win_getdelim(char **line, size_t *size, int delim, FILE *stream)
     return (ssize_t)pos;
 }
 
+# if defined(__SIHD_WINDOWS__)
+// a CRT stream opens an inheritable handle: a started program would keep the file
+void make_not_inheritable(FILE *stream)
+{
+    SetHandleInformation(reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stream))), HANDLE_FLAG_INHERIT, 0);
+}
+
+# endif
 } // namespace
 
 #endif
@@ -262,6 +275,8 @@ Result<void> File::open_tmpfile()
         return std::unexpected(Error::from_errno("could not open temporary file"));
 #if !defined(__SIHD_WINDOWS__)
     ::fcntl(fileno(opened), F_SETFD, FD_CLOEXEC);
+#else
+    make_not_inheritable(opened);
 #endif
     return this->_replace_stream(opened, "");
 }
@@ -305,6 +320,7 @@ Result<void> File::open_tmp(const std::string & prefix, bool write_binary, const
         FILE *opened = fopen(path, write_binary ? "w+bx" : "w+x");
         if (opened != nullptr)
         {
+            make_not_inheritable(opened);
             auto replaced = this->_replace_stream(opened, path);
             if (!replaced)
                 std::remove(path);
@@ -330,6 +346,9 @@ Result<void> File::open(const std::string & path, const std::string & mode)
 #endif
     if (opened == nullptr)
         return std::unexpected(Error::from_errno("could not open '{}'", path));
+#if defined(__SIHD_WINDOWS__)
+    make_not_inheritable(opened);
+#endif
     return this->_replace_stream(opened, path);
 }
 

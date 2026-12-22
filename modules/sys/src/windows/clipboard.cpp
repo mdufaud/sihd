@@ -54,16 +54,20 @@ std::optional<std::string> utf8_from_unicode_text(HANDLE object)
     }
     Defer defer_unlock([&object] { GlobalUnlock(object); });
 
-    // -1 converts the whole null-terminated string, terminator included.
-    const int size = WideCharToMultiByte(CP_UTF8, 0, buffer, -1, nullptr, 0, nullptr, nullptr);
+    // another process may set a text without terminator: never read past the allocation
+    const int length = static_cast<int>(wcsnlen(buffer, GlobalSize(object) / sizeof(WCHAR)));
+    if (length == 0)
+        return std::string {};
+
+    const int size = WideCharToMultiByte(CP_UTF8, 0, buffer, length, nullptr, 0, nullptr, nullptr);
     if (size <= 0)
     {
         SIHD_LOG(error, "failed to convert win32 clipboard to utf-8");
         return std::nullopt;
     }
 
-    std::string out(size - 1, '\0');
-    WideCharToMultiByte(CP_UTF8, 0, buffer, -1, out.data(), size, nullptr, nullptr);
+    std::string out(size, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, buffer, length, out.data(), size, nullptr, nullptr);
     return out;
 }
 

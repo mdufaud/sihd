@@ -87,9 +87,11 @@ class IdentityToken
         static IdentityToken effective(DWORD access = TOKEN_QUERY)
         {
             IdentityToken ret;
-            if (OpenThreadToken(GetCurrentThread(), access, TRUE, &ret._token) == 0)
-                ret._token = nullptr;
-            if (ret._token == nullptr)
+            if (OpenThreadToken(GetCurrentThread(), access, TRUE, &ret._token) != 0)
+                return ret;
+            ret._token = nullptr;
+            // any other error means an impersonation that cannot be read, not the process identity
+            if (GetLastError() == ERROR_NO_TOKEN)
                 return IdentityToken::process(access);
             return ret;
         }
@@ -146,6 +148,30 @@ Id id_from_sid(PSID sid)
 }
 
 template <typename Id>
+bool is_account_kind(SID_NAME_USE use, PSID sid)
+{
+    if constexpr (std::is_same_v<Id, GroupId>)
+        return use == SidTypeGroup || use == SidTypeAlias || use == SidTypeWellKnownGroup;
+    else
+    {
+        if (use == SidTypeUser)
+            return true;
+        // the accounts services run as are reported as well known groups
+        if (use != SidTypeWellKnownGroup)
+            return false;
+        LPSTR text = nullptr;
+        if (ConvertSidToStringSidA(sid, &text) == 0)
+            return false;
+        const std::string_view value(text);
+        // local system, local service, network service, virtual service accounts
+        const bool service = value == "S-1-5-18" || value == "S-1-5-19" || value == "S-1-5-20"
+                             || value.starts_with("S-1-5-80-");
+        LocalFree(text);
+        return service;
+    }
+}
+
+template <typename Id>
 std::optional<Id> lookup_account(ZStringView account_name)
 {
     std::vector<BYTE> sid(SECURITY_MAX_SID_SIZE);
@@ -161,6 +187,9 @@ std::optional<Id> lookup_account(ZStringView account_name)
     sid_size = static_cast<DWORD>(sid.size());
     if (LookupAccountNameA(nullptr, account_name.c_str(), sid.data(), &sid_size, domain.data(), &domain_size, &use)
         == 0)
+        return std::nullopt;
+
+    if (!is_account_kind<Id>(use, sid.data()))
         return std::nullopt;
 
     Id ret = Id::from_native(sid.data(), sid_size);

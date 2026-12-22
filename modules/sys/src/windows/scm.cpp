@@ -32,7 +32,11 @@ bool unquoted_executable_has_space(std::string_view bin_path)
 {
     if (bin_path.starts_with('"'))
         return false;
-    const size_t exe = str::to_lower_copy(bin_path).find(".exe");
+    const std::string lower = str::to_lower_copy(bin_path);
+    size_t exe = lower.find(".exe");
+    // ".exe" inside a directory name does not end the program
+    while (exe != std::string::npos && exe + 4 < lower.size() && lower[exe + 4] != ' ')
+        exe = lower.find(".exe", exe + 4);
     const std::string_view executable = exe == std::string::npos ? bin_path : bin_path.substr(0, exe);
     return executable.find(' ') != std::string_view::npos;
 }

@@ -6,12 +6,16 @@
 
 #include <sihd/net/Tun.hpp>
 #include <sihd/sys/DynLib.hpp>
+#include <sihd/sys/fs.hpp>
 #include <sihd/sys/os.hpp>
+#include <sihd/sys/program.hpp>
 #include <sihd/util/Error.hpp>
 #include <sihd/util/str.hpp>
 
 using enum sihd::util::ErrorCode;
 using namespace sihd::util;
+namespace fs = sihd::sys::fs;
+namespace program = sihd::sys::program;
 
 namespace sihd::net
 {
@@ -104,7 +108,9 @@ Result<void> Tun::open(const std::string & name)
         return std::unexpected(Error(invalid_argument, "tun name must hold 1 to {} characters", max_name_size));
 
     auto impl = std::make_unique<Impl>();
-    auto loaded = impl->wintun.open("wintun.dll");
+    // beside the executable or in System32: never the current directory nor PATH
+    const std::string beside = fs::combine(fs::parent(program::path()), "wintun.dll");
+    auto loaded = fs::exists(beside) ? impl->wintun.open(beside) : impl->wintun.open_system("wintun.dll");
     SIHD_UNEXPECTED_RETURN_CTX(loaded, "loading wintun.dll");
 
     auto create = impl->wintun.load_function<CreateAdapter>("WintunCreateAdapter");

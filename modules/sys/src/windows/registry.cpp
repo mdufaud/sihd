@@ -277,6 +277,10 @@ Result<std::vector<std::string>> Key::value_names() const
 
 Result<void> remove(Hive hive, const std::string & path)
 {
+    // an empty subkey deletes everything under the hive
+    if (std::string_view(path.c_str()).find_first_not_of('\\') == std::string_view::npos)
+        return std::unexpected(Error(ErrorCode::invalid_argument, "could not remove registry key: empty path"));
+
     const Win32Error status {RegDeleteTreeA(native_hive(hive), path.c_str())};
     if (status.failed())
         return std::unexpected(Error(status, "could not remove registry key '{}': {}", path, status));

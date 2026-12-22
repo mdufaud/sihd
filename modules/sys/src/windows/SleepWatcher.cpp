@@ -6,11 +6,14 @@
 #include <string>
 
 #include <sihd/sys/SleepWatcher.hpp>
+#include <sihd/util/Logger.hpp>
 
 #include "internal/win_error.hpp"
 
 namespace sihd::sys
 {
+
+SIHD_LOGGER;
 
 using enum sihd::util::ErrorCode;
 using namespace sihd::util;
@@ -40,10 +43,22 @@ struct SleepWatcher::Impl
         static ULONG CALLBACK on_power_event(PVOID context, ULONG type, PVOID)
         {
             Impl *impl = static_cast<Impl *>(context);
-            if (type == PBT_APMSUSPEND)
-                impl->callback(Event::suspending);
-            else if (type == PBT_APMRESUMEAUTOMATIC)
-                impl->callback(Event::resumed);
+            // an exception must not unwind into the system thread calling this
+            try
+            {
+                if (type == PBT_APMSUSPEND)
+                    impl->callback(Event::suspending);
+                else if (type == PBT_APMRESUMEAUTOMATIC)
+                    impl->callback(Event::resumed);
+            }
+            catch (const std::exception & e)
+            {
+                SIHD_LOG(error, "SleepWatcher: callback threw: {}", e.what());
+            }
+            catch (...)
+            {
+                SIHD_LOG(error, "SleepWatcher: callback threw");
+            }
             return ERROR_SUCCESS;
         }
 

@@ -51,7 +51,7 @@ class Pty
         virtual int wait() = 0;
         virtual void terminate() = 0;
 
-        // Non-blocking FD for poll/select (-1 if not spawned)
+        // Non-blocking FD for poll/select (-1 if not spawned, and always on windows)
         virtual int read_fd() const = 0;
         // Non-blocking, returns 0 if no data, -1 on error
         virtual ssize_t read(void *buffer, size_t size) = 0;

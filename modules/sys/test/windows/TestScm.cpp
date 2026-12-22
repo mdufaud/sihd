@@ -166,4 +166,18 @@ TEST_F(TestScmMissingBinary, test_start_missing_binary)
     EXPECT_EQ(started.error().code, ErrorCode::not_found) << started.error().message;
 }
 
+TEST_F(TestScm, test_create_refuses_unquoted_path_with_exe_in_a_directory_name)
+{
+    scm::Service service;
+
+    const auto created = service.create(fmt::format("sihd_test_unquoted_{}", os::pid()),
+                                        "C:\\my.execs\\svc app.exe",
+                                        scm::StartType::manual);
+    if (created)
+        (void)service.remove();
+
+    ASSERT_FALSE(created.has_value());
+    EXPECT_EQ(created.error().code, ErrorCode::invalid_argument);
+}
+
 } // namespace test

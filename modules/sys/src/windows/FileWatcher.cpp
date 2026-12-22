@@ -24,7 +24,6 @@ using namespace sihd::util;
 
 SIHD_LOGGER;
 
-constexpr DWORD cancel_timeout_ms = 1000;
 // a directory written without pause would otherwise keep run() from returning
 constexpr size_t max_batches_per_run = 64;
 
@@ -48,7 +47,8 @@ struct FileWatcher::Impl
                         {
                             CancelIoEx(handle, &overlapped);
                             // the kernel may still write the buffer: wait for the cancelled read completion
-                            (void)WaitForSingleObject(overlapped.hEvent, cancel_timeout_ms);
+                            DWORD discarded = 0;
+                            (void)GetOverlappedResult(handle, &overlapped, &discarded, TRUE);
                             pending = false;
                         }
                         CloseHandle(handle);
@@ -140,6 +140,8 @@ Result<void> FileWatcher::Impl::add_watch(const std::string & path)
     {
         filename_filter = fs::filename(path);
         dir_to_watch = fs::parent(path);
+        if (dir_to_watch.empty())
+            dir_to_watch = ".";
     }
 
     HANDLE handle = CreateFileW(str::to_wstr(dir_to_watch).c_str(),
@@ -242,15 +244,14 @@ bool FileWatcher::Impl::poll_new_events(int milliseconds_timeout)
             timeout = 0;
 
             DWORD bytes_transferred = 0;
-            if (GetOverlappedResult(watcher.handle, &watcher.overlapped, &bytes_transferred, FALSE) == 0)
-            {
-                SIHD_LOG(error, "FileWatcher: could not get overlapped result: {}", os::last_error_str());
-                break;
-            }
+            const bool completed = GetOverlappedResult(watcher.handle, &watcher.overlapped, &bytes_transferred, FALSE)
+                                   != 0;
             watcher.pending = false;
-            this->read_batch(watcher, bytes_transferred);
+            if (completed)
+                this->read_batch(watcher, bytes_transferred);
 
-            if (!watcher.start())
+            // a failed read (directory deleted, share lost) or a refused restart ends the watch
+            if (!completed || !watcher.start())
             {
                 _events.emplace_back(
                     FileWatcherEvent {.type = FileWatcherEventType::terminated, .watch_path = watcher.path});

@@ -11,6 +11,7 @@
 #include <sihd/sys/Environment.hpp>
 #include <sihd/sys/Pty.hpp>
 #include <sihd/sys/os.hpp>
+#include <sihd/util/Defer.hpp>
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/build.hpp>
 
@@ -90,6 +91,8 @@ class ConPty: public Pty
         void send_eof() override;
 
     private:
+        void _release();
+
         std::string _shell;             ///< Shell executable
         std::vector<std::string> _args; ///< Shell arguments
         Environment _env;
@@ -169,25 +172,28 @@ ConPty::~ConPty()
         wait();
     }
 
-    if (_hpc && conpty_api().close)
+    this->_release();
+}
+
+void ConPty::_release()
+{
+    // our pipe ends first: before windows 11 24H2 ClosePseudoConsole blocks while its output is not drained
+    for (HANDLE *pipe : {&_pipe_in_read, &_pipe_in_write, &_pipe_out_read, &_pipe_out_write})
     {
-        conpty_api().close(_hpc);
-        _hpc = nullptr;
+        if (*pipe != INVALID_HANDLE_VALUE)
+            CloseHandle(*pipe);
+        *pipe = INVALID_HANDLE_VALUE;
     }
 
-    if (_pipe_in_read != INVALID_HANDLE_VALUE)
-        CloseHandle(_pipe_in_read);
-    if (_pipe_in_write != INVALID_HANDLE_VALUE)
-        CloseHandle(_pipe_in_write);
-    if (_pipe_out_read != INVALID_HANDLE_VALUE)
-        CloseHandle(_pipe_out_read);
-    if (_pipe_out_write != INVALID_HANDLE_VALUE)
-        CloseHandle(_pipe_out_write);
+    if (_hpc && conpty_api().close)
+        conpty_api().close(_hpc);
+    _hpc = nullptr;
 
     if (_pi.hProcess != INVALID_HANDLE_VALUE && _pi.hProcess != nullptr)
         CloseHandle(_pi.hProcess);
     if (_pi.hThread != INVALID_HANDLE_VALUE && _pi.hThread != nullptr)
         CloseHandle(_pi.hThread);
+    ZeroMemory(&_pi, sizeof(_pi));
 
     if (_attr_list)
     {
@@ -236,6 +242,21 @@ bool ConPty::spawn()
         return false;
     }
 
+    std::vector<std::string_view> arguments {_shell};
+    for (const auto & arg : _args)
+        arguments.emplace_back(arg);
+    const auto program = internal::program_path(_shell);
+    if (!program)
+    {
+        SIHD_LOG(error, "ConPty: {}", program.error().message);
+        return false;
+    }
+
+    sihd::util::Defer release_on_failure([this] {
+        if (!_spawned)
+            this->_release();
+    });
+
     if (!CreatePipe(&_pipe_in_read, &_pipe_in_write, nullptr, 0))
     {
         SIHD_LOG(error, "ConPty: failed to create input pipe");
@@ -274,6 +295,9 @@ bool ConPty::spawn()
 
     if (!InitializeProcThreadAttributeList(_attr_list, 1, 0, &attr_size))
     {
+        // never initialized: not to be deleted
+        HeapFree(GetProcessHeap(), 0, _attr_list);
+        _attr_list = nullptr;
         SIHD_LOG(error, "ConPty: InitializeProcThreadAttributeList failed");
         return false;
     }
@@ -293,9 +317,6 @@ bool ConPty::spawn()
         return false;
     }
 
-    std::vector<std::string_view> arguments {_shell};
-    for (const auto & arg : _args)
-        arguments.emplace_back(arg);
     const std::string cmdline = internal::command_line(arguments);
     Environment environment = Environment::from_current();
     for (const auto & [key, value] : _env.entries())
@@ -312,7 +333,7 @@ bool ConPty::spawn()
 
     LPCSTR working_dir = _working_dir.empty() ? nullptr : _working_dir.c_str();
 
-    if (!CreateProcessA(nullptr,
+    if (!CreateProcessA(program->c_str(),
                         cmdline_buf.data(),
                         nullptr,
                         nullptr,
@@ -377,8 +398,8 @@ void ConPty::terminate()
 
 int ConPty::read_fd() const
 {
-    // windows HANDLE is no select() fd: callers use WaitForSingleObject, we return a placeholder
-    return _pipe_out_read != INVALID_HANDLE_VALUE ? 1 : -1;
+    // a windows HANDLE is no select() descriptor
+    return -1;
 }
 
 ssize_t ConPty::read(void *buffer, size_t size)
