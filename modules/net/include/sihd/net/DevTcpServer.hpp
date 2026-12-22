@@ -45,6 +45,7 @@ class DevTcpServer: public sihd::core::Device,
 
     private:
         void _send_to_one(const sihd::core::Channel *c);
+        void _publish_received(const BasicServerHandler::Client & client);
 
         TcpServer _tcp_server;
         BasicServerHandler _server_handler;

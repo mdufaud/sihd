@@ -46,6 +46,11 @@ bool is_private_ipv6(const in6_addr & addr)
         && std::all_of(bytes + 4, bytes + 12, [](uint8_t byte) { return byte == 0; }))
         return is_private_ipv4(endian::read_be<uint32_t>(bytes + 12, 4));
 
+    // 64:ff9b:1::/48 local-use NAT64 (rfc8215)
+    if (bytes[0] == 0x00 && bytes[1] == 0x64 && bytes[2] == 0xFF && bytes[3] == 0x9B && bytes[4] == 0x00
+        && bytes[5] == 0x01)
+        return true;
+
     if (bytes[0] == 0x20 && bytes[1] == 0x02) // 2002::/16 6to4
         return is_private_ipv4(endian::read_be<uint32_t>(bytes + 2, 4));
 

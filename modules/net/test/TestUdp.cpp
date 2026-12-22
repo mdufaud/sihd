@@ -164,17 +164,22 @@ TEST_F(TestUdp, test_udp_receiver_poll_timeout_and_unbound_errors)
     EXPECT_TRUE(sender.close().has_value());
 }
 
-TEST_F(TestUdp, test_udp_receiver_shares_its_port_unless_disabled)
+TEST_F(TestUdp, test_udp_receiver_owns_its_port_unless_sharing_is_enabled)
 {
-    UdpReceiver first("udp-first");
-    UdpReceiver second("udp-second");
     UdpReceiver exclusive("udp-exclusive");
+    UdpReceiver intruder("udp-intruder");
+    UdpReceiver first_shared("udp-first-shared");
+    UdpReceiver second_shared("udp-second-shared");
+    ASSERT_TRUE(exclusive.open_and_bind(IpAddr::localhost(0)).has_value());
+    ASSERT_TRUE(first_shared.set_reuseaddr(true));
+    ASSERT_TRUE(second_shared.set_reuseaddr(true));
+    ASSERT_TRUE(first_shared.open_and_bind(IpAddr::localhost(0)).has_value());
 
-    ASSERT_TRUE(first.open_and_bind(IpAddr::localhost(0)).has_value());
-    const IpAddr shared = bound_address(first.socket());
-    EXPECT_TRUE(second.open_and_bind(shared).has_value());
-    EXPECT_TRUE(exclusive.set_reuseaddr(false));
-    EXPECT_FALSE(exclusive.open_and_bind(shared).has_value());
+    const auto intruded = intruder.open_and_bind(bound_address(exclusive.socket()));
+    const auto shared = second_shared.open_and_bind(bound_address(first_shared.socket()));
+
+    EXPECT_FALSE(intruded.has_value());
+    EXPECT_TRUE(shared.has_value());
 }
 
 TEST_F(TestUdp, test_udp_unix_roundtrip)

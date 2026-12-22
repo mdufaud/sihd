@@ -88,7 +88,8 @@ Result<void> Crl::verify(const Certificate & issuer) const
     const int64_t now = Timestamp::now().seconds();
     const Timestamp next = this->next_update();
     if (this->this_update().seconds() > now + validity_leeway_seconds
-        || (next.seconds() != 0 && next.seconds() < now - validity_leeway_seconds))
+        || (next.seconds() != 0 && next.seconds() < now - validity_leeway_seconds)
+        || (next.seconds() == 0 && this->this_update().seconds() < now - max_age_without_next_update_seconds))
         return std::unexpected(Error(invalid_argument, "CRL is outside its validity period"));
     return {};
 }

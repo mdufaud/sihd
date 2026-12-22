@@ -6,9 +6,11 @@
 #include <sihd/crypto/error.hpp>
 #include <sihd/sys/File.hpp>
 #include <sihd/sys/fs.hpp>
+#include <sihd/util/Defer.hpp>
 #include <sihd/util/Result.hpp>
 
 #include <openssl/bio.h>
+#include <openssl/crypto.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/pem.h>
@@ -101,7 +103,8 @@ Result<void> PrivateKey::save_pem(const std::string & path) const
     if (!_handle)
         return std::unexpected(Error(not_initialized, "no key loaded"));
 
-    const std::string pem = this->to_pem_string();
+    std::string pem = this->to_pem_string();
+    Defer wipe_pem([&pem] { OPENSSL_cleanse(pem.data(), pem.size()); });
     if (pem.empty())
         return make_error(fmt::format("write PEM to '{}'", path));
 

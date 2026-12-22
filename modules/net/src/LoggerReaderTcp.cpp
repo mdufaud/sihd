@@ -3,6 +3,9 @@
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/NamedFactory.hpp>
 #include <sihd/util/endian.hpp>
+#include <sihd/util/time.hpp>
+
+#include "remote_log.hpp"
 
 namespace sihd::net
 {
@@ -13,7 +16,11 @@ SIHD_LOGGER;
 
 using namespace sihd::util;
 
-LoggerReaderTcp::LoggerReaderTcp(const std::string & name, Node *parent): Named(name, parent), _server("tcp-server")
+LoggerReaderTcp::LoggerReaderTcp(const std::string & name, Node *parent):
+    Named(name, parent),
+    _server("tcp-server"),
+    _max_pending_size(default_max_pending_size),
+    _record_timeout(time::seconds(30))
 {
     _server.set_server_handler(&_handler);
     _server.set_service_wait_stop(true);
@@ -21,6 +28,10 @@ LoggerReaderTcp::LoggerReaderTcp(const std::string & name, Node *parent): Named(
     this->add_conf("host", &LoggerReaderTcp::set_host);
     this->add_conf("port", &LoggerReaderTcp::set_port);
     this->add_conf("unix_path", &LoggerReaderTcp::set_unix_path);
+    this->add_conf("max_pending_size", &LoggerReaderTcp::set_max_pending_size);
+    this->add_conf("record_timeout", std::function<bool(int64_t)>([this](int64_t milliseconds) {
+                       return this->set_record_timeout(Duration(time::milli(milliseconds)));
+                   }));
 }
 
 LoggerReaderTcp::~LoggerReaderTcp()
@@ -42,6 +53,20 @@ bool LoggerReaderTcp::set_port(int port)
 bool LoggerReaderTcp::set_unix_path(std::string_view path)
 {
     return !SIHD_UNEXPECTED_LOG(_endpoint.set_unix_path(path));
+}
+
+bool LoggerReaderTcp::set_max_pending_size(size_t size)
+{
+    _max_pending_size = size;
+    return true;
+}
+
+bool LoggerReaderTcp::set_record_timeout(Duration timeout)
+{
+    if (timeout < Duration(0))
+        return false;
+    _record_timeout = timeout;
+    return true;
 }
 
 Result<int> LoggerReaderTcp::local_port() const
@@ -107,6 +132,7 @@ void LoggerReaderTcp::handle(BasicServerHandler *handler)
 bool LoggerReaderTcp::_read_records(const BasicServerHandler::ClientPtr & client)
 {
     std::string & pending = _pending[client->id];
+    const bool was_empty = pending.empty();
     pending.append(reinterpret_cast<const char *>(client->read_array.buf()), client->read_array.byte_size());
 
     size_t offset = 0;
@@ -125,14 +151,42 @@ bool LoggerReaderTcp::_read_records(const BasicServerHandler::ClientPtr & client
         LoggerRecord record;
         const Result<void> decoded = record.decode(ArrByteView(pending.data() + offset + sizeof(size), size));
         if (decoded)
-            LoggerManager::log(record.log_info(), record.message());
+            log_remote_record(record);
         else
             SIHD_LOG(warning, "{}: {}", this->name(), decoded.error().message);
         offset += sizeof(size) + size;
     }
 
     pending.erase(0, offset);
+    if (pending.empty())
+    {
+        client->read_deadline = Timestamp(0);
+        _pending.erase(client->id);
+        return true;
+    }
+
+    // a new unfinished record: the buffer of the previous ones must not stay allocated
+    if (was_empty || offset > 0)
+    {
+        pending.shrink_to_fit();
+        if (_record_timeout > Duration(0))
+            client->read_deadline = _clock.now() + _record_timeout;
+    }
+
+    if (_max_pending_size > 0 && this->_pending_size() > _max_pending_size)
+    {
+        SIHD_LOG(warning, "{}: too many bytes in unfinished records, dropping a client", this->name());
+        return false;
+    }
     return true;
+}
+
+size_t LoggerReaderTcp::_pending_size() const
+{
+    size_t total = 0;
+    for (const auto & [id, pending] : _pending)
+        total += pending.size();
+    return total;
 }
 
 } // namespace sihd::net

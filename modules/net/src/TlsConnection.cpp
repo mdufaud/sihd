@@ -38,7 +38,7 @@ SSL *as_ssl(void *h)
 }
 
 #if !defined(__SIHD_WINDOWS__) && !defined(__SIHD_EMSCRIPTEN__)
-// SSL_read/SSL_write/SSL_shutdown cannot take MSG_NOSIGNAL: a SIGPIPE raised inside stays pending and is drained
+// SSL calls that write cannot take MSG_NOSIGNAL: a SIGPIPE raised inside stays pending and is drained
 struct SigpipeGuard
 {
         sihd::sys::SigThreadBlocker blocker {SIGPIPE};
@@ -51,7 +51,19 @@ struct SigpipeGuard
 
 int handshake_once(SSL *ssl, bool is_connect)
 {
+    [[maybe_unused]] SigpipeGuard sigpipe_guard;
     return is_connect ? SSL_connect(ssl) : SSL_accept(ssl);
+}
+
+bool has_peer_name(SSL *ssl)
+{
+    X509_VERIFY_PARAM *param = SSL_get0_param(ssl);
+    if (X509_VERIFY_PARAM_get0_host(param, 0) != nullptr)
+        return true;
+    char *ip = X509_VERIFY_PARAM_get1_ip_asc(param);
+    const bool has_ip = ip != nullptr;
+    OPENSSL_free(ip);
+    return has_ip;
 }
 
 bool wants_io(int err)
@@ -210,7 +222,11 @@ Result<void> TlsConnection::connect(int timeout_ms)
 {
     if (!_handle)
         return std::unexpected(Error(ErrorCode::not_initialized, "no TLS connection"));
-    return drive_handshake(as_ssl(_handle.get()), _socket, true, timeout_ms);
+    SSL *ssl = as_ssl(_handle.get());
+    // a verified chain without a name accepts the certificate of any host
+    if ((SSL_get_verify_mode(ssl) & SSL_VERIFY_PEER) != 0 && !has_peer_name(ssl))
+        return std::unexpected(Error(ErrorCode::invalid_argument, "cannot verify the server without its name"));
+    return drive_handshake(ssl, _socket, true, timeout_ms);
 }
 
 Result<void> TlsConnection::accept(int timeout_ms)
@@ -225,7 +241,7 @@ Result<TlsHandshakeStep> TlsConnection::accept_step()
     if (!_handle)
         return std::unexpected(Error(ErrorCode::not_initialized, "no TLS connection"));
     SSL *ssl = as_ssl(_handle.get());
-    const int ret = SSL_accept(ssl);
+    const int ret = handshake_once(ssl, false);
     if (ret == 1)
         return TlsHandshakeStep::complete;
     const int err = SSL_get_error(ssl, ret);

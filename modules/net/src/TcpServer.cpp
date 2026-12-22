@@ -16,6 +16,13 @@ SIHD_REGISTER_FACTORY(TcpServer)
 
 SIHD_LOGGER;
 
+namespace
+{
+
+constexpr Duration accept_backoff(time::milli(100));
+
+} // namespace
+
 TcpServer::TcpServer(const std::string & name, Node *parent): Named(name, parent)
 {
     _server_handler_ptr = nullptr;
@@ -150,13 +157,16 @@ void TcpServer::_setup_poll()
 {
     _poll.clear_fds();
     _poll.set_read_fd(_socket.socket());
+    _accept_resume = Timestamp(0);
 }
 
 Result<int> TcpServer::accept_client(IpAddr *client_ip, int timeout_ms)
 {
-    if (client_ip != nullptr)
-        return _socket.accept(*client_ip, timeout_ms);
-    return _socket.accept(timeout_ms);
+    Result<int> accepted = client_ip != nullptr ? _socket.accept(*client_ip, timeout_ms) : _socket.accept(timeout_ms);
+    // a refused accept (no descriptor left) leaves the listener readable: polling it again would spin
+    if (!accepted && _poll.rm_read_fd(_socket.socket()))
+        _accept_resume = _clock.now() + accept_backoff;
+    return accepted;
 }
 
 bool TcpServer::add_client_read(int socket)
@@ -221,6 +231,9 @@ void TcpServer::handle(sihd::sys::EventPoll *poll)
         _server_handler_ptr->handle_no_activity(this, poll->polling_time());
     else
         _server_handler_ptr->handle_activity(this, poll->polling_time());
+
+    if (_accept_resume.get() > 0 && _clock.now() >= _accept_resume && poll->set_read_fd(_socket.socket()))
+        _accept_resume = Timestamp(0);
 
     auto events = poll->events();
     for (const auto & event : events)

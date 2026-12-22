@@ -11,7 +11,10 @@
 #include <sihd/net/DevUdpReceiver.hpp>
 #include <sihd/net/DevUdpSender.hpp>
 #include <sihd/net/Socket.hpp>
+#include <sihd/util/Handler.hpp>
 #include <sihd/util/Logger.hpp>
+#include <sihd/util/Synchronizer.hpp>
+#include <sihd/util/Waitable.hpp>
 
 #include "listener/make_listener.hpp"
 #include "net_test_helpers.hpp"
@@ -22,6 +25,54 @@ SIHD_LOGGER;
 using namespace sihd::core;
 using namespace sihd::net;
 using namespace sihd::util;
+
+namespace
+{
+
+class ChannelRecorder: public IHandler<Channel *>
+{
+    public:
+        ChannelRecorder(Channel *channel): _channel(channel) { _channel->add_observer(this); }
+
+        ~ChannelRecorder() { _channel->remove_observer(this); }
+
+        void handle(Channel *channel) override
+        {
+            {
+                auto lock = _waitable.guard();
+                const ArrByteView written(*channel->array());
+                _bytes.append(reinterpret_cast<const char *>(written.buf()), written.size());
+                ++_writes;
+            }
+            _waitable.notify_all();
+        }
+
+        std::string wait_bytes(size_t size)
+        {
+            auto lock = _waitable.wait_for_guard(Duration(time::sec(5)), [&] { return _bytes.size() >= size; });
+            return _bytes;
+        }
+
+        size_t wait_writes(size_t count)
+        {
+            auto lock = _waitable.wait_for_guard(Duration(time::sec(2)), [&] { return _writes >= count; });
+            return _writes;
+        }
+
+        std::string bytes()
+        {
+            auto lock = _waitable.guard();
+            return _bytes;
+        }
+
+    private:
+        Channel *_channel;
+        Waitable _waitable;
+        std::string _bytes;
+        size_t _writes = 0;
+};
+
+} // namespace
 
 class TestDevices: public ::testing::Test
 {
@@ -49,6 +100,16 @@ class TestDevices: public ::testing::Test
             EXPECT_TRUE(client.connect(IpAddr::localhost(port)).has_value());
             EXPECT_TRUE(client.set_recv_timeout(2000).has_value());
             return client;
+        }
+
+        DevTcpServer *init_tcp_server(Core & core, int port)
+        {
+            auto *server = core.add_child<DevTcpServer>("server");
+            server->set_host("127.0.0.1");
+            server->set_port(port);
+            server->set_poll_timeout(1);
+            EXPECT_TRUE(core.init());
+            return server;
         }
 
         std::string receive_text(Socket & client)
@@ -449,6 +510,142 @@ TEST_F(TestDevices, test_tcp_server_device_drops_writes_for_gone_clients)
     // tcp keeps the order: the late write would come first if it had been sent
     EXPECT_EQ(this->receive_text(next), "fresh");
 
+    ASSERT_TRUE(core.stop());
+}
+
+TEST_F(TestDevices, test_tcp_server_device_delivers_data_larger_than_its_buffer)
+{
+    Core core;
+    const int port = this->free_port();
+    DevTcpServer *server = this->init_tcp_server(core, port);
+    Channel *rx = server->find_channel("rx").value_or(nullptr);
+    ASSERT_NE(rx, nullptr);
+    ASSERT_TRUE(core.start());
+    ChannelRecorder received(rx);
+    Socket client = this->connect_client(port);
+    std::string payload(10000, '\0');
+    for (size_t i = 0; i < payload.size(); ++i)
+        payload[i] = static_cast<char>(i % 251);
+
+    ASSERT_TRUE(client.send_all(payload).has_value());
+    const std::string delivered = received.wait_bytes(payload.size());
+
+    ASSERT_EQ(delivered.size(), payload.size());
+    EXPECT_EQ(delivered, payload);
+    ASSERT_TRUE(core.stop());
+}
+
+TEST_F(TestDevices, test_tcp_server_device_delivers_data_sent_just_before_a_close)
+{
+    Core core;
+    const int port = this->free_port();
+    DevTcpServer *server = this->init_tcp_server(core, port);
+    Channel *rx = server->find_channel("rx").value_or(nullptr);
+    Channel *connected = server->find_channel("connected").value_or(nullptr);
+    Channel *disconnected = server->find_channel("disconnected").value_or(nullptr);
+    ASSERT_NE(rx, nullptr);
+    ASSERT_NE(connected, nullptr);
+    ASSERT_NE(disconnected, nullptr);
+    ASSERT_TRUE(core.start());
+    ChannelRecorder received(rx);
+    ChannelWaiter disconnected_waiter(disconnected);
+    // holds the server thread so that the data and the close are read in the same round
+    Synchronizer server_held(2);
+    Synchronizer client_closed(2);
+    Handler<Channel *> hold_server([&]([[maybe_unused]] Channel *channel) {
+        (void)server_held.sync(std::chrono::seconds(5));
+        (void)client_closed.sync(std::chrono::seconds(5));
+    });
+    connected->add_observer(&hold_server);
+    Socket client = this->connect_client(port);
+    ASSERT_TRUE(server_held.sync(std::chrono::seconds(5)));
+
+    ASSERT_TRUE(client.send_all("last words").has_value());
+    ASSERT_TRUE(client.close().has_value());
+    ASSERT_TRUE(client_closed.sync(std::chrono::seconds(5)));
+    ASSERT_TRUE(disconnected_waiter.prev_wait_for(std::chrono::seconds(5)));
+
+    EXPECT_EQ(received.bytes(), "last words");
+    ASSERT_TRUE(core.stop());
+    connected->remove_observer(&hold_server);
+}
+
+TEST_F(TestDevices, test_tcp_server_device_notifies_the_same_payload_twice)
+{
+    Core core;
+    const int port = this->free_port();
+    DevTcpServer *server = this->init_tcp_server(core, port);
+    Channel *rx = server->find_channel("rx").value_or(nullptr);
+    ASSERT_NE(rx, nullptr);
+    ASSERT_TRUE(core.start());
+    ChannelRecorder received(rx);
+    Socket client = this->connect_client(port);
+
+    ASSERT_TRUE(client.send_all("same").has_value());
+    ASSERT_EQ(received.wait_writes(1), 1u);
+    ASSERT_TRUE(client.send_all("same").has_value());
+
+    EXPECT_EQ(received.wait_writes(2), 2u);
+    EXPECT_EQ(received.bytes(), "samesame");
+    ASSERT_TRUE(core.stop());
+}
+
+TEST_F(TestDevices, test_tcp_server_device_closes_its_clients_on_stop)
+{
+    Core core;
+    const int port = this->free_port();
+    DevTcpServer *server = this->init_tcp_server(core, port);
+    Channel *connected = server->find_channel("connected").value_or(nullptr);
+    ASSERT_NE(connected, nullptr);
+    ASSERT_TRUE(core.start());
+    ChannelWaiter connected_waiter(connected);
+    Socket client = this->connect_client(port);
+    ASSERT_TRUE(connected_waiter.prev_wait_for(std::chrono::seconds(5)));
+
+    ASSERT_TRUE(core.stop());
+    std::array<char, 16> buffer {};
+    const auto end_of_stream = client.receive(buffer.data(), buffer.size());
+
+    EXPECT_EQ(end_of_stream.value_or(1), 0u);
+}
+
+TEST_F(TestDevices, test_udp_receiver_device_requires_a_host)
+{
+    Core core;
+    auto *receiver = core.add_child<DevUdpReceiver>("receiver");
+    receiver->set_port(free_loopback_port());
+    receiver->set_poll_timeout(1);
+    ASSERT_TRUE(core.init());
+
+    EXPECT_FALSE(receiver->start());
+}
+
+TEST_F(TestDevices, test_udp_receiver_device_reports_a_truncated_datagram)
+{
+    const int port = free_loopback_port();
+    Core core;
+    auto *receiver = core.add_child<DevUdpReceiver>("receiver");
+    receiver->set_host("127.0.0.1");
+    receiver->set_port(port);
+    receiver->set_poll_timeout(1);
+    receiver->set_buffer_capacity(16);
+    ASSERT_TRUE(core.init());
+    Channel *rx = receiver->find_channel("rx").value_or(nullptr);
+    ASSERT_NE(rx, nullptr);
+    auto *warnings = new ModuleWarningCounter();
+    LoggerManager::add(warnings);
+    ASSERT_TRUE(core.start());
+    ChannelRecorder received(rx);
+    Socket sender;
+    ASSERT_TRUE(sender.open(AF_INET, SOCK_DGRAM, 0).has_value());
+
+    ASSERT_TRUE(sender.send_to(IpAddr("127.0.0.1", port), std::string(32, 'x')).has_value());
+    ASSERT_TRUE(sender.send_to(IpAddr("127.0.0.1", port), "after").has_value());
+    // the last datagram came in: the one before it has been handled
+    const std::string expected = std::string(16, 'x') + "after";
+    ASSERT_EQ(received.wait_bytes(expected.size()), expected);
+
+    EXPECT_TRUE(warnings->wait_count(1, Duration(0)));
     ASSERT_TRUE(core.stop());
 }
 

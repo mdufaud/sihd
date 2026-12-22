@@ -100,8 +100,14 @@ bool DevTcpClient::set_reconnect_interval(int milliseconds)
 
 bool DevTcpClient::on_init()
 {
-    this->add_unlinked_channel_resizable("rx", Type::TYPE_BYTE, 1, _buffer_capacity);
-    this->add_unlinked_channel_resizable("tx", Type::TYPE_BYTE, 1, _buffer_capacity);
+    sihd::core::Channel *rx = this->add_unlinked_channel_resizable("rx", Type::TYPE_BYTE, 1, _buffer_capacity);
+    sihd::core::Channel *tx = this->add_unlinked_channel_resizable("tx", Type::TYPE_BYTE, 1, _buffer_capacity);
+    // the same payload twice is two messages
+    for (sihd::core::Channel *channel : {rx, tx})
+    {
+        if (channel != nullptr)
+            channel->set_write_on_change(false);
+    }
     this->add_unlinked_channel("connected", Type::TYPE_BOOL, 1);
     return true;
 }

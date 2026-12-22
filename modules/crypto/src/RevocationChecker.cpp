@@ -23,7 +23,7 @@ namespace
 {
 
 // the certificate digest, empty when it fails: an issuer name hash and a serial collide across issuers
-std::string ocsp_cache_key(const Certificate & cert)
+std::string certificate_digest(const Certificate & cert)
 {
     std::array<unsigned char, EVP_MAX_MD_SIZE> digest {};
     unsigned int len = 0;
@@ -102,7 +102,7 @@ Result<RevocationInfo> RevocationChecker::check(const std::vector<Certificate> &
     if (chain.size() < 2 || !chain[0] || !chain[1])
         return std::unexpected(Error(invalid_argument, "revocation check needs the certificate and its issuer"));
     const Certificate & cert = chain[0];
-    const std::string key = ocsp_cache_key(cert);
+    const std::string key = certificate_digest(cert);
 
     OcspFetcher ocsp_fetcher;
     CrlFetcher crl_fetcher;
@@ -190,9 +190,12 @@ Result<RevocationInfo> RevocationChecker::_check_crl(const CrlFetcher & fetcher,
                                                      const std::string & url,
                                                      const std::vector<Certificate> & chain)
 {
+    // a CRL is verified against one issuer: its cached copy answers for that one only
+    const std::string digest = certificate_digest(chain[1]);
+    const std::string key = digest + url;
     {
         std::lock_guard lock(_mutex);
-        auto it = _crl_cache.find(url);
+        auto it = digest.empty() ? _crl_cache.end() : _crl_cache.find(key);
         if (it != _crl_cache.end() && it->second.expiry > Timestamp::now())
             return it->second.crl.status(chain[0]);
     }
@@ -206,7 +209,8 @@ Result<RevocationInfo> RevocationChecker::_check_crl(const CrlFetcher & fetcher,
     {
         std::lock_guard lock(_mutex);
         erase_expired(_crl_cache, Timestamp::now());
-        _crl_cache[url] = CachedCrl {.crl = crl, .expiry = this->_expiry(crl.next_update())};
+        if (!digest.empty())
+            _crl_cache[key] = CachedCrl {.crl = crl, .expiry = this->_expiry(crl.next_update())};
     }
     return crl.status(chain[0]);
 }

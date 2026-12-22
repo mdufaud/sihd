@@ -405,19 +405,23 @@ void BasicServerHandler::_expire_tls_handshakes(INetServer *server, Timestamp no
 
 void BasicServerHandler::_expire_idle_clients(INetServer *server, Timestamp now)
 {
-    if (_idle_timeout == 0)
-        return;
     std::lock_guard lock(_mutex);
     const Duration idle_limit(time::ms(_idle_timeout));
     for (auto it = _client_map.begin(); it != _client_map.end();)
     {
         const ClientPtr client = it->second;
-        if (client->state != Client::State::ready || now - client->last_activity < idle_limit)
+        const bool idle = _idle_timeout > 0 && now - client->last_activity >= idle_limit;
+        const bool overdue = client->read_deadline.get() > 0 && now >= client->read_deadline;
+        if (client->state != Client::State::ready || (!idle && !overdue))
         {
             ++it;
             continue;
         }
-        SIHD_LOG(warning, "BasicServerHandler: client '{}' idle, dropping it", client->addr.str());
+        SIHD_LOG(warning,
+                 "BasicServerHandler: client '{}' {}, dropping it",
+                 client->addr.str(),
+                 overdue ? "past its read deadline" : "idle");
+        client->read_array.byte_resize(0);
         client->disconnected = true;
         it = this->_drop_client(server, it);
         _read_event_lst.push_back(client);

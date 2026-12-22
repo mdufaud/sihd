@@ -6,10 +6,12 @@
 #include <sihd/net/Socket.hpp>
 #include <sihd/sys/EventPoll.hpp>
 #include <sihd/util/ABlockingService.hpp>
+#include <sihd/util/Clocks.hpp>
 #include <sihd/util/Configurable.hpp>
 #include <sihd/util/IHandler.hpp>
 #include <sihd/util/Named.hpp>
 #include <sihd/util/Result.hpp>
+#include <sihd/util/Timestamp.hpp>
 #include <sihd/util/Waitable.hpp>
 
 namespace sihd::net
@@ -70,6 +72,9 @@ class TcpServer: public INetServer,
         std::mutex _poll_mutex;
         sihd::sys::EventPoll _poll;
         INetServerHandler *_server_handler_ptr;
+        sihd::util::SteadyClock _clock;
+        // when to watch the listener again after a failed accept, 0 while it is watched
+        sihd::util::Timestamp _accept_resume {0};
 };
 
 } // namespace sihd::net

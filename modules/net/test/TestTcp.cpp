@@ -4,6 +4,11 @@
 #include <thread>
 #include <wait_for.hpp>
 
+#if !defined(__SIHD_WINDOWS__)
+# include <sys/resource.h>
+# include <unistd.h>
+#endif
+
 #include <gtest/gtest.h>
 
 #include <sihd/net/BasicServerHandler.hpp>
@@ -687,5 +692,78 @@ TEST_F(TestTcp, test_tcp_unix_roundtrip)
     ASSERT_TRUE(client.send_all(hello).has_value());
     EXPECT_TRUE(received_sync.sync(std::chrono::seconds(2)));
 }
+
+TEST_F(TestTcp, test_tcp_server_expired_client_keeps_no_payload)
+{
+    TcpServer server("tcp-server");
+    TcpClient client("tcp-client");
+    BasicServerHandler server_handler;
+    ASSERT_TRUE(server.open_and_bind(IpAddr::localhost(0)).has_value());
+    const IpAddr localhost = bound_address(server.socket());
+    server.set_server_handler(&server_handler);
+    server.set_poll_timeout(1);
+    ASSERT_TRUE(server_handler.set_idle_timeout(100));
+    Synchronizer expired_sync(2);
+    size_t expired_payload_size = 0;
+    Handler<BasicServerHandler *> handler([&](BasicServerHandler *srv) {
+        for (const auto & expired : srv->read_activity())
+        {
+            if (!expired->disconnected)
+                continue;
+            expired_payload_size = expired->read_array.byte_size();
+            (void)expired_sync.sync(std::chrono::seconds(1));
+        }
+    });
+    server_handler.add_observer(&handler);
+    Worker worker([&server] { return server.start(); });
+    ASSERT_TRUE(worker.start_sync_worker("tcp-server"));
+    Defer stop_worker([&] {
+        server.stop();
+        worker.stop_worker();
+    });
+    ASSERT_TRUE(server.wait_ready(std::chrono::seconds(1)));
+
+    ASSERT_TRUE(client.open_and_connect(localhost, connect_timeout_ms).has_value());
+    ASSERT_TRUE(client.send_all(ArrChar("payload")).has_value());
+    ASSERT_TRUE(expired_sync.sync(std::chrono::seconds(3)));
+
+    EXPECT_EQ(expired_payload_size, 0u);
+}
+
+#if !defined(__SIHD_WINDOWS__)
+TEST_F(TestTcp, test_tcp_server_does_not_spin_when_accept_has_no_descriptor_left)
+{
+    TcpServer server("tcp-server");
+    BasicServerHandler server_handler;
+    Socket client;
+    ASSERT_TRUE(client.open(AF_INET, SOCK_STREAM, IPPROTO_TCP).has_value());
+    ASSERT_TRUE(server.open_and_bind(IpAddr::localhost(0)).has_value());
+    const IpAddr localhost = bound_address(server.socket());
+    server.set_server_handler(&server_handler);
+    server.set_poll_timeout(1);
+    auto *errors = new ModuleWarningCounter();
+    LoggerManager::add(errors);
+    Worker worker([&server] { return server.start(); });
+    ASSERT_TRUE(worker.start_sync_worker("tcp-server"));
+    Defer stop_worker([&] {
+        server.stop();
+        worker.stop_worker();
+    });
+    ASSERT_TRUE(server.wait_ready(std::chrono::seconds(1)));
+    rlimit previous = {};
+    ASSERT_EQ(::getrlimit(RLIMIT_NOFILE, &previous), 0);
+    // every descriptor below the lowest free one is taken: a limit set there refuses any new one
+    const int lowest_free = ::dup(client.socket());
+    ASSERT_GE(lowest_free, 0);
+    ASSERT_EQ(::close(lowest_free), 0);
+    const rlimit exhausted = {.rlim_cur = static_cast<rlim_t>(lowest_free), .rlim_max = previous.rlim_max};
+    ASSERT_EQ(::setrlimit(RLIMIT_NOFILE, &exhausted), 0);
+    Defer restore_limit([&] { (void)::setrlimit(RLIMIT_NOFILE, &previous); });
+
+    ASSERT_TRUE(client.connect(localhost).has_value());
+
+    EXPECT_FALSE(errors->wait_count(50, Duration(time::milli(500))));
+}
+#endif
 
 } // namespace test

@@ -102,4 +102,23 @@ TEST_F(TestLoggerReaderUdp, test_loggerreaderudp_unconfigured_does_not_start)
     EXPECT_FALSE(unconfigured.start());
 }
 
+TEST_F(TestLoggerReaderUdp, test_loggerreaderudp_escapes_control_bytes_of_received_texts)
+{
+    LoggerReaderScope<LoggerReaderUdp> scope;
+    ASSERT_TRUE(scope.reader.set_host("127.0.0.1"));
+    ASSERT_TRUE(scope.start());
+    RemoteLogCapture *capture = install_capture();
+    Socket sender;
+    ASSERT_TRUE(sender.open(AF_INET, SOCK_DGRAM, IPPROTO_UDP).has_value());
+    ASSERT_TRUE(sender.connect(IpAddr::localhost(scope.reader.local_port().value_or(0))).has_value());
+
+    ASSERT_TRUE(sender.send_all(control_bytes_record()).has_value());
+    const std::vector<LoggedRecord> records = capture->wait_records(1);
+
+    ASSERT_EQ(records.size(), 1u);
+    EXPECT_EQ(control_bytes(records[0].message), 0u);
+    EXPECT_EQ(control_bytes(records[0].thread_name), 0u);
+    EXPECT_EQ(control_bytes(records[0].source), 0u);
+}
+
 } // namespace test

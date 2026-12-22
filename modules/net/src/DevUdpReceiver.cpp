@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include <sihd/net/DevUdpReceiver.hpp>
 #include <sihd/util/Array.hpp>
 #include <sihd/util/Logger.hpp>
@@ -65,7 +67,10 @@ bool DevUdpReceiver::set_poll_timeout(int milliseconds)
 
 bool DevUdpReceiver::on_init()
 {
-    this->add_unlinked_channel_resizable("rx", Type::TYPE_BYTE, 1, _buffer_capacity);
+    sihd::core::Channel *rx = this->add_unlinked_channel_resizable("rx", Type::TYPE_BYTE, 1, _buffer_capacity);
+    // the same payload twice is two datagrams
+    if (rx != nullptr)
+        rx->set_write_on_change(false);
     return true;
 }
 
@@ -76,9 +81,9 @@ bool DevUdpReceiver::on_start()
         return false;
     _channel_rx = *rx;
 
-    if (_port <= 0)
+    if (_host.empty() || _port <= 0)
     {
-        SIHD_LOG(error, "DevUdpReceiver: port must be set");
+        SIHD_LOG(error, "DevUdpReceiver: host and port must be set");
         return false;
     }
 
@@ -116,7 +121,7 @@ bool DevUdpReceiver::on_reset()
 
 bool DevUdpReceiver::run()
 {
-    IpAddr addr(_host.empty() ? "0.0.0.0" : _host, _port);
+    IpAddr addr(_host, _port);
     auto bound = _udp_receiver.open_and_bind(addr);
 
     if (SIHD_UNEXPECTED_LOG(bound))
@@ -141,13 +146,16 @@ void DevUdpReceiver::handle([[maybe_unused]] sihd::core::Channel *c) {}
 
 void DevUdpReceiver::handle(INetReceiver *receiver)
 {
-    ArrByte buf(_buffer_capacity);
+    // one byte over the capacity tells a truncated datagram from a full one
+    ArrByte buf(_buffer_capacity + 1);
     auto received = receiver->receive(buf);
     if (SIHD_UNEXPECTED_LOG(received))
         return;
     if (received.value() > 0)
     {
-        buf.resize(received.value());
+        if (received.value() > _buffer_capacity)
+            SIHD_LOG(warning, "DevUdpReceiver: datagram truncated to {} bytes", _buffer_capacity);
+        buf.resize(std::min(received.value(), _buffer_capacity));
         _channel_rx->write(buf);
     }
 }

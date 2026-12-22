@@ -255,4 +255,22 @@ TEST_F(TestCipherUtils, null_cipher_is_refused)
     EXPECT_EQ(res.error().message, "cipher 'NULL' does not encrypt");
 }
 
+TEST_F(TestCipherUtils, key_wrap_cipher_refused)
+{
+    const std::array<uint8_t, 16> key {};
+    const std::array<uint8_t, 4> iv {};
+    const std::array<uint8_t, 17> data {};
+
+    const auto encrypted = sihd::crypto::cipher::encrypt("AES-128-WRAP-PAD",
+                                                         key.data(),
+                                                         key.size(),
+                                                         iv.data(),
+                                                         iv.size(),
+                                                         data.data(),
+                                                         data.size());
+
+    ASSERT_FALSE(encrypted.has_value());
+    EXPECT_EQ(encrypted.error().code, not_supported);
+}
+
 } // namespace test

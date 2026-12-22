@@ -223,6 +223,18 @@ TEST_F(TestOcspRequest, verify_rejects_future_response)
                        "ocsp response is outside its validity period");
 }
 
+TEST_F(TestOcspRequest, verify_rejects_year_old_response_without_next_update)
+{
+    OcspAnswer stale;
+    stale.echo_nonce = false;
+    stale.this_update_offset = -365 * 24 * 3600;
+    stale.has_next_update = false;
+
+    this->expect_error(this->answer(stale),
+                       ErrorCode::invalid_argument,
+                       "ocsp response is outside its validity period");
+}
+
 TEST_F(TestOcspRequest, verify_reports_responder_refusal)
 {
     this->expect_error(this->verify(ocsp_refuse(OCSP_RESPONSE_STATUS_TRYLATER)),

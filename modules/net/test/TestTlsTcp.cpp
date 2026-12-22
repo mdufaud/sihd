@@ -436,6 +436,52 @@ TEST_F(TestTlsTcp, tls_write_to_closed_peer_does_not_raise_sigpipe)
 }
 #endif
 
+#if !defined(__SIHD_WINDOWS__)
+TEST_F(TestTlsTcp, tls_server_handshake_with_a_closed_peer_does_not_raise_sigpipe)
+{
+    // the child leaves with _Exit: the destructors of exit() join threads that fork() did not copy
+    const auto handshake_with_leaving_client = [this] {
+        ScopedSignalAction default_sigpipe(SIGPIPE, SIG_DFL);
+        Socket listener;
+        make_listener(listener, IpAddr::localhost(0));
+        Socket raw;
+        if (!raw.open(AF_INET, SOCK_STREAM, 0) || !raw.connect(bound_address(listener)))
+            std::_Exit(EXIT_FAILURE);
+        Socket server_sock(listener.accept(tls_connect_timeout_ms).value_or(-1), true);
+        TlsConnection server_conn;
+        TlsConnection client_conn;
+        if (!server_sock.set_blocking(false) || !raw.set_blocking(false) || !server_conn.init(_server_ctx, server_sock)
+            || !client_conn.init(_client_ctx, raw))
+            std::_Exit(EXIT_FAILURE);
+
+        // client hello, server flight, client finished, then the client leaves before the session tickets
+        (void)client_conn.connect(-1);
+        (void)server_conn.accept_step();
+        if (!client_conn.connect(-1) || !raw.close())
+            std::_Exit(EXIT_FAILURE);
+        (void)server_conn.accept_step();
+        std::_Exit(EXIT_SUCCESS);
+    };
+
+    EXPECT_EXIT(handshake_with_leaving_client(), testing::ExitedWithCode(EXIT_SUCCESS), "");
+}
+#endif
+
+TEST_F(TestTlsTcp, tls_client_without_a_server_name_refuses_to_connect_when_verifying)
+{
+    sihd::sys::TmpDir tmp_dir;
+    ASSERT_TRUE(tmp_dir);
+    const std::string ca_path = sihd::sys::fs::combine(tmp_dir.path(), "ca.pem");
+    ASSERT_TRUE(_cert.save_pem(ca_path).has_value());
+    TlsContext strict_client;
+    ASSERT_TRUE(strict_client.init(false).has_value());
+    ASSERT_TRUE(strict_client.load_ca_cert(ca_path).has_value());
+
+    const HandshakeOutcome outcome = run_handshake(_server_ctx, strict_client);
+
+    EXPECT_FALSE(outcome.client_ok);
+}
+
 TEST_F(TestTlsTcp, tls_client_context_verifies_peer_by_default)
 {
     TlsContext strict_client;

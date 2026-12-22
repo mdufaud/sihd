@@ -22,6 +22,7 @@ struct OcspAnswer
         bool foreign_nonce = false;
         long this_update_offset = 0;
         long next_update_offset = 3600;
+        bool has_next_update = true;
 };
 
 struct CrlContent
@@ -112,7 +113,7 @@ inline std::vector<uint8_t> ocsp_respond(const std::vector<uint8_t> & request_de
                            revoked ? OCSP_REVOKED_STATUS_KEYCOMPROMISE : -1,
                            revocation_time,
                            this_update,
-                           next_update);
+                           answer.has_next_update ? next_update : nullptr);
     if (answer.echo_nonce)
         OCSP_copy_nonce(basic, request);
     if (answer.foreign_nonce)

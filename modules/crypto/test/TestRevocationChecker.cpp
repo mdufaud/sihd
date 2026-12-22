@@ -180,6 +180,23 @@ TEST_F(TestRevocationChecker, crl_is_cached)
     EXPECT_EQ(_fetched, (std::vector<std::string> {"http://ocsp.test", "http://crl.test/ca.crl", "http://ocsp.test"}));
 }
 
+TEST_F(TestRevocationChecker, cached_crl_never_answers_for_another_issuer_of_the_same_name)
+{
+    _checker.set_mode(RevocationChecker::Mode::crl);
+    const Certificate other_ca = make_ca(other_rsa_key(), "ca.example");
+    CertOptions opts;
+    opts.common_name = "other-leaf.example";
+    opts.crl_urls = {"http://crl.test/ca.crl"};
+    const Certificate other_leaf = make_leaf(other_ca, other_rsa_key(), rsa_key(), opts);
+    ASSERT_TRUE(other_leaf);
+    this->expect_info(this->check(), RevocationStatus::revoked, RevocationSource::crl);
+
+    // the url answers with the CRL of _ca, which does not speak for other_ca
+    this->expect_error(_checker.check({other_leaf, other_ca}),
+                       ErrorCode::invalid_argument,
+                       "crl http://crl.test/ca.crl: CRL signature does not match 'ca.example'");
+}
+
 TEST_F(TestRevocationChecker, failures_are_not_cached)
 {
     _down = {"http://ocsp.test", "http://crl.test/ca.crl"};

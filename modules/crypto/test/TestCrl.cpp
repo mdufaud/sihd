@@ -154,6 +154,13 @@ TEST_F(TestCrl, verify_accepts_crl_without_next_update)
     EXPECT_EQ(crl.next_update().seconds(), 0);
 }
 
+TEST_F(TestCrl, verify_rejects_year_old_crl_without_next_update)
+{
+    const Crl stale = this->load({.revoked = {}, .this_update_offset = -365 * 24 * 3600, .has_next_update = false});
+
+    this->expect_error(stale.verify(_ca), ErrorCode::invalid_argument, "CRL is outside its validity period");
+}
+
 TEST_F(TestCrl, verify_rejects_delta_crl)
 {
     const Crl delta = this->load({.revoked = {}, .delta = true});

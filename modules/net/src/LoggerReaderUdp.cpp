@@ -3,6 +3,8 @@
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/NamedFactory.hpp>
 
+#include "remote_log.hpp"
+
 namespace sihd::net
 {
 
@@ -95,7 +97,7 @@ void LoggerReaderUdp::handle(INetReceiver *receiver)
     LoggerRecord record;
     const Result<void> decoded = record.decode(_buffer);
     if (decoded)
-        LoggerManager::log(record.log_info(), record.message());
+        log_remote_record(record);
     else
         SIHD_LOG(warning, "{}: {}", this->name(), decoded.error().message);
 }

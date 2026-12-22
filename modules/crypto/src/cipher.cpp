@@ -52,6 +52,10 @@ Result<std::vector<uint8_t>> do_cipher(bool encrypt,
         return std::unexpected(
             Error(not_supported, "cipher '{}' needs an authentication tag, which is not supported", algorithm));
 
+    // a wrap cipher writes more than the input and one block
+    if (EVP_CIPHER_get_mode(ciph.get()) == EVP_CIPH_WRAP_MODE)
+        return std::unexpected(Error(not_supported, "cipher '{}' wraps keys, which is not supported", algorithm));
+
     const int key_size = EVP_CIPHER_get_key_length(ciph.get());
     const int iv_size = EVP_CIPHER_get_iv_length(ciph.get());
 

@@ -53,6 +53,8 @@ class BasicServerHandler: public INetServerHandler,
 
                 sihd::util::Timestamp time_connected;
                 sihd::util::Timestamp last_activity;
+                // steady clock: the handler drops the client once past it, 0 for none
+                sihd::util::Timestamp read_deadline {0};
                 sihd::util::Timestamp time_total;
                 bool error;
                 // set with the last payload left in read_array on a peer FIN

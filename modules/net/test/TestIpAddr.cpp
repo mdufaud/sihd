@@ -259,6 +259,12 @@ TEST_F(TestIpAddr, test_is_private_host_ipv6)
     EXPECT_EQ(ip::is_private_host("2001:4860:4860::8888"), false);
 }
 
+TEST_F(TestIpAddr, test_local_use_nat64_prefix_is_private)
+{
+    // 64:ff9b:1::/48 (rfc8215) holds 8.8.8.8 here: local use whatever it embeds
+    EXPECT_EQ(ip::is_private_host("64:ff9b:1::808:808"), true);
+}
+
 TEST_F(TestIpAddr, test_is_private_host_unresolvable_is_an_error)
 {
     const auto empty = ip::is_private_host("");

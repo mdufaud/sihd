@@ -25,6 +25,8 @@
 #include <sihd/util/Defer.hpp>
 #include <sihd/util/Handler.hpp>
 #include <sihd/util/Logger.hpp>
+#include <sihd/util/Synchronizer.hpp>
+#include <sihd/util/Waitable.hpp>
 #include <sihd/util/Worker.hpp>
 #include <sihd/util/build.hpp>
 
@@ -792,6 +794,124 @@ TEST_F(TestTunRelay, test_kernel_client_through_the_tun)
         GTEST_SKIP() << "tsan aborts threads started in a child forked from a multi-threaded process";
 
     expect_in_userns(network_namespace, relay_kernel_traffic, tun_skipped_child_codes);
+}
+
+TEST_F(TestTunRelay, test_udp_flood_does_not_starve_the_tun)
+{
+    constexpr int flood_datagrams = 200;
+    Listener server = make_udp_server("127.0.0.1");
+    const Endpoint remote = server.endpoint;
+    Synchronizer relay_held(2);
+    Synchronizer flood_queued(2);
+    Waitable waitable;
+    bool held = false;
+    bool marker_read = false;
+    bool flood_served_after_marker = false;
+    Handler<TunRelay *> gate([&](TunRelay *relay) {
+        const ArrUByteView packet = relay->packet();
+        const auto decoded = decode({packet.data(), packet.data() + packet.size()});
+        if (relay->direction() == TunRelay::Direction::to_tun && !held)
+        {
+            held = true;
+            (void)relay_held.sync(std::chrono::seconds(5));
+            (void)flood_queued.sync(std::chrono::seconds(5));
+            return;
+        }
+        {
+            auto lock = waitable.guard();
+            if (relay->direction() == TunRelay::Direction::from_tun)
+                marker_read = decoded && decoded->segment.payload == "marker";
+            else if (marker_read)
+                flood_served_after_marker = true;
+        }
+        waitable.notify_all();
+    });
+    _relay.add_observer(&gate);
+    this->start_relay();
+    Defer stop_relay([&] {
+        _relay.stop();
+        _worker.stop_worker();
+    });
+    this->send(forge_udp(app4, remote, "ping"));
+    IpAddr from;
+    ASSERT_EQ(receive_request(server.socket, from), "ping");
+    ASSERT_TRUE(server.socket.send_to(from, "first").has_value());
+    ASSERT_TRUE(relay_held.sync(std::chrono::seconds(5)));
+
+    for (int i = 0; i < flood_datagrams; ++i)
+        ASSERT_TRUE(server.socket.send_to(from, "flood").has_value());
+    this->send(forge_udp(app4, remote, "marker"));
+    ASSERT_TRUE(flood_queued.sync(std::chrono::seconds(5)));
+
+    EXPECT_TRUE(waitable.wait_for(Duration(2s), [&] { return flood_served_after_marker; }));
+}
+
+TEST_F(TestTunRelay, test_tcp_keepalive_is_acknowledged)
+{
+    Listener listener = make_listener("127.0.0.1");
+    this->start_relay();
+    const uint32_t relay_isn = this->handshake(app4, listener.endpoint);
+    Socket accepted = accept_from(listener);
+
+    // a keepalive is an empty segment one byte before the next sequence number
+    this->send(forge_tcp(app4, listener.endpoint, Segment {.seq = client_isn, .ack = relay_isn + 1, .flags = ack}));
+    const std::optional<std::vector<uint8_t>> reply = this->next_raw();
+
+    ASSERT_TRUE(reply.has_value());
+    const Decoded decoded = decode(*reply).value_or(Decoded {});
+    EXPECT_EQ(decoded.segment.flags, ack);
+    EXPECT_EQ(decoded.segment.seq, relay_isn + 1);
+    EXPECT_EQ(decoded.segment.ack, client_isn + 1);
+}
+
+TEST_F(TestTunRelay, test_tcp_window_shrinks_when_the_server_stops_reading)
+{
+    constexpr size_t segment_size = 60000;
+    constexpr int max_segments = 512;
+    Listener listener = make_listener("127.0.0.1");
+    this->start_relay();
+    const uint32_t relay_isn = this->handshake(app4, listener.endpoint);
+    Socket accepted = accept_from(listener);
+    const std::string upload(segment_size, 'x');
+
+    uint32_t next_seq = client_isn + 1;
+    std::optional<Decoded> short_ack;
+    for (int i = 0; i < max_segments && !short_ack; ++i)
+    {
+        this->send(forge_tcp(app4,
+                             listener.endpoint,
+                             Segment {.seq = next_seq, .ack = relay_isn + 1, .flags = psh | ack, .payload = upload}));
+        const Decoded reply = this->next_packet();
+        next_seq += segment_size;
+        if (reply.segment.ack != next_seq)
+            short_ack = reply;
+    }
+
+    ASSERT_TRUE(short_ack.has_value());
+    EXPECT_LT(short_ack->segment.window, 65535);
+}
+
+TEST_F(TestTunRelay, test_tcp_retransmission_delay_is_reset_when_the_window_reopens)
+{
+    constexpr int probes = 5;
+    constexpr int resend_timeout_milliseconds = 800;
+    Listener listener = make_listener("127.0.0.1");
+    ASSERT_TRUE(_relay.set_retransmit_timeout(Duration(50ms)));
+    this->start_relay();
+    const uint32_t relay_isn = this->handshake(app4, listener.endpoint, 1460, 0);
+    Socket accepted = accept_from(listener);
+    ASSERT_TRUE(accepted.send_all("blocked").has_value());
+    // five unanswered probes leave the delay at 32 times the retransmit timeout
+    for (int i = 0; i < probes; ++i)
+        ASSERT_TRUE(this->next_packet().segment.payload.empty());
+
+    this->send(forge_tcp(app4, listener.endpoint, Segment {.seq = client_isn + 1, .ack = relay_isn + 1, .flags = ack}));
+    const Decoded lost = this->next_packet();
+    const std::optional<std::vector<uint8_t>> resent = this->next_raw(resend_timeout_milliseconds);
+
+    EXPECT_EQ(lost.segment.payload, "blocked");
+    ASSERT_TRUE(resent.has_value());
+    EXPECT_EQ(decode(*resent).value_or(Decoded {}).segment.payload, "blocked");
 }
 
 } // namespace test

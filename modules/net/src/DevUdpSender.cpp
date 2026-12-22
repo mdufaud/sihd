@@ -49,7 +49,10 @@ bool DevUdpSender::set_unix_path(std::string_view path)
 
 bool DevUdpSender::on_init()
 {
-    this->add_unlinked_channel("tx", Type::TYPE_BYTE, 1);
+    sihd::core::Channel *tx = this->add_unlinked_channel("tx", Type::TYPE_BYTE, 1);
+    // the same payload twice is two datagrams
+    if (tx != nullptr)
+        tx->set_write_on_change(false);
     return true;
 }
 

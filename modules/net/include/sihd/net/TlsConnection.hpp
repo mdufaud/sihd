@@ -40,7 +40,7 @@ class TlsConnection
         operator bool() const;
 
         sihd::util::Result<void> init(sihd::crypto::TlsContext & ctx, Socket & socket);
-        // between init and connect
+        // between init and connect, which refuses a verifying context without it
         sihd::util::Result<void> set_server_name(sihd::util::ZStringView host);
         sihd::util::Result<void> connect(int timeout_ms);
         // null until the client has read the server's tickets; freeing the connection before shutdown() drops it

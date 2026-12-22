@@ -1,3 +1,4 @@
+#include <array>
 #include <string>
 #include <vector>
 
@@ -7,6 +8,7 @@
 #include <sihd/net/LoggerRecord.hpp>
 #include <sihd/net/LoggerWriterTcp.hpp>
 #include <sihd/net/Socket.hpp>
+#include <sihd/sys/Poll.hpp>
 #include <sihd/sys/TmpDir.hpp>
 #include <sihd/sys/fs.hpp>
 #include <sihd/sys/os.hpp>
@@ -175,6 +177,83 @@ TEST_F(TestLoggerReaderTcp, test_loggerreadertcp_conf_keys)
     EXPECT_TRUE(reader.set_conf_str("host", "127.0.0.1").has_value());
     EXPECT_TRUE(reader.set_conf("port", 0).has_value());
     EXPECT_FALSE(reader.set_conf_str("unix_path", "collector.sock").has_value());
+}
+
+TEST_F(TestLoggerReaderTcp, test_loggerreadertcp_escapes_control_bytes_of_received_texts)
+{
+    LoggerReaderScope<LoggerReaderTcp> scope;
+    ASSERT_TRUE(scope.reader.set_host("127.0.0.1"));
+    ASSERT_TRUE(scope.start());
+    RemoteLogCapture *capture = install_capture();
+    Socket client;
+    ASSERT_TRUE(client.open(AF_INET, SOCK_STREAM, IPPROTO_TCP).has_value());
+    ASSERT_TRUE(client.connect(reader_address(scope.reader)).has_value());
+    const ArrByte record = control_bytes_record();
+    std::string bytes(sizeof(uint32_t), '\0');
+    endian::write_be(static_cast<uint32_t>(record.size()), reinterpret_cast<uint8_t *>(bytes.data()), sizeof(uint32_t));
+    bytes.append(reinterpret_cast<const char *>(record.buf()), record.size());
+
+    ASSERT_TRUE(client.send_all(bytes).has_value());
+    const std::vector<LoggedRecord> records = capture->wait_records(1);
+
+    ASSERT_EQ(records.size(), 1u);
+    EXPECT_EQ(control_bytes(records[0].message), 0u);
+    EXPECT_EQ(control_bytes(records[0].thread_name), 0u);
+    EXPECT_EQ(control_bytes(records[0].source), 0u);
+}
+
+TEST_F(TestLoggerReaderTcp, test_loggerreadertcp_bounds_the_bytes_of_unfinished_records)
+{
+    constexpr size_t client_count = 5;
+    LoggerReaderScope<LoggerReaderTcp> scope;
+    ASSERT_TRUE(scope.reader.set_host("127.0.0.1"));
+    ASSERT_TRUE(scope.start());
+    // record size of max_record_size (16 MiB), big endian
+    const std::string header("\x01\x00\x00\x00", 4);
+    const std::string unfinished(LoggerReaderTcp::max_record_size - 1, 'x');
+    std::array<Socket, client_count> clients;
+    sihd::sys::Poll poll;
+    poll.set_limit(client_count);
+
+    // 80 MiB held in records that never end: past the 64 MiB bound a client must be dropped
+    for (Socket & client : clients)
+    {
+        ASSERT_TRUE(client.open(AF_INET, SOCK_STREAM, IPPROTO_TCP).has_value());
+        ASSERT_TRUE(client.connect(reader_address(scope.reader)).has_value());
+        ASSERT_TRUE(client.set_send_timeout(5000).has_value());
+        (void)client.send_all(header);
+        (void)client.send_all(unfinished);
+        ASSERT_TRUE(poll.set_read_fd(client.socket()));
+    }
+
+    EXPECT_GT(poll.poll(5000), 0);
+}
+
+TEST_F(TestLoggerReaderTcp, test_loggerreadertcp_drops_only_clients_that_never_finish_a_record)
+{
+    LoggerReaderScope<LoggerReaderTcp> scope;
+    ASSERT_TRUE(scope.reader.set_host("127.0.0.1"));
+    ASSERT_TRUE(scope.reader.set_conf_int("record_timeout", 100).has_value());
+    ASSERT_TRUE(scope.start());
+    Socket silent;
+    Socket unfinished;
+    for (Socket *client : {&silent, &unfinished})
+    {
+        ASSERT_TRUE(client->open(AF_INET, SOCK_STREAM, IPPROTO_TCP).has_value());
+        ASSERT_TRUE(client->connect(reader_address(scope.reader)).has_value());
+        ASSERT_TRUE(client->set_recv_timeout(5000).has_value());
+    }
+
+    // record size of 16 bytes, big endian, and nothing after it
+    ASSERT_TRUE(unfinished.send_all(std::string("\x00\x00\x00\x10", 4)).has_value());
+    std::array<char, 1> buffer {};
+    const auto end_of_stream = unfinished.receive(buffer.data(), buffer.size());
+    sihd::sys::Poll poll;
+    poll.set_limit(1);
+    ASSERT_TRUE(poll.set_read_fd(silent.socket()));
+
+    EXPECT_EQ(end_of_stream.value_or(1), 0u);
+    EXPECT_EQ(poll.poll(0), 0);
 }
 
 } // namespace test

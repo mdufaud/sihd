@@ -46,6 +46,8 @@ constexpr uint16_t default_client_mss = 536;
 constexpr int max_retransmits = 8;
 constexpr int poll_tick_milliseconds = 100;
 constexpr size_t read_buffer_size = 65535;
+// per poll event: a flood on one fd must not starve the others, the poll is level triggered
+constexpr int max_packets_per_event = 64;
 
 enum class TcpState
 {
@@ -73,6 +75,8 @@ struct TcpFlow
         std::vector<uint8_t> unacked;
 
         bool reading = false;
+        // the server socket refused bytes: the app is told a closed window until it takes more
+        bool upload_blocked = false;
         bool client_fin = false;
         bool server_eof = false;
         bool fin_sent = false;
@@ -84,6 +88,11 @@ struct TcpFlow
         Duration backoff;
         int retransmits = 0;
 };
+
+uint16_t window_of(const TcpFlow & flow)
+{
+    return flow.upload_blocked ? 0 : relay_window;
+}
 
 using TcpFlows = std::map<FlowKey, TcpFlow>;
 using UdpFlows = std::map<FlowKey, UdpFlow>;
@@ -209,7 +218,7 @@ void TunRelay::Impl::send_control(const FlowKey & key, const TcpFlow & flow, uin
 {
     this->send_segment(
         key,
-        {.seq = seq, .ack = flow.client_next, .flags = flags, .window = relay_window, .mss = mss, .payload = {}});
+        {.seq = seq, .ack = flow.client_next, .flags = flags, .window = window_of(flow), .mss = mss, .payload = {}});
 }
 
 void TunRelay::Impl::send_ack(const FlowKey & key, const TcpFlow & flow)
@@ -274,7 +283,7 @@ void TunRelay::Impl::send_data(const FlowKey & key, TcpFlow & flow, size_t offse
                            {.seq = flow.send_unacked + static_cast<uint32_t>(offset),
                             .ack = flow.client_next,
                             .flags = static_cast<uint8_t>(tcp_ack | (last ? tcp_psh : 0)),
-                            .window = relay_window,
+                            .window = window_of(flow),
                             .mss = 0,
                             .payload = ArrUByteView(flow.unacked.data() + offset, chunk)});
         offset += chunk;
@@ -362,7 +371,16 @@ void TunRelay::Impl::tcp_connected(TcpFlows::iterator it, Timestamp now)
 
 void TunRelay::Impl::tcp_acknowledge(TcpFlow & flow, const TcpSegment & segment, Timestamp now)
 {
+    const bool reopened = flow.client_window == 0 && segment.window != 0;
     flow.client_window = segment.window;
+    // the backoff of the window probes must not delay the data sent from now on
+    if (reopened)
+    {
+        flow.retransmit_armed = false;
+        flow.retransmits = 0;
+        if (flow.state == TcpState::syn_received || !flow.unacked.empty() || (flow.fin_sent && !flow.fin_acked))
+            this->arm_retransmit(flow, now);
+    }
     if ((segment.flags & tcp_ack) == 0)
         return;
     if (seq_before(flow.send_next, segment.ack) || !seq_before(flow.send_unacked, segment.ack))
@@ -402,6 +420,11 @@ bool TunRelay::Impl::tcp_forward_data(const FlowKey & key, TcpFlow & flow, const
 
     // unsent bytes stay unacknowledged: the client retransmits them
     flow.client_next += static_cast<uint32_t>(sent.value_or(0));
+    if (sent.value_or(0) < segment.payload.size())
+    {
+        flow.upload_blocked = true;
+        poll.set_write_fd(flow.socket.socket());
+    }
     this->send_ack(key, flow);
     return true;
 }
@@ -450,6 +473,9 @@ void TunRelay::Impl::tcp_from_tun(const TcpPacket & packet, Timestamp now)
         return;
 
     this->tcp_acknowledge(flow, segment, now);
+    // a keepalive or a retransmitted FIN lies before the window: it is answered with an ACK (rfc9293)
+    if (segment.payload.size() == 0 && seq_before(segment.seq, flow.client_next))
+        this->send_ack(it->first, flow);
     if (!this->tcp_forward_data(it->first, flow, segment))
     {
         this->reset_tcp(it);
@@ -533,6 +559,12 @@ void TunRelay::Impl::tcp_socket_event(TcpFlows::iterator it, const PollEvent & e
         this->tcp_connected(it, now);
         return;
     }
+    if (flow.upload_blocked && (event.writable || event.error || event.closed))
+    {
+        flow.upload_blocked = false;
+        poll.rm_write_fd(event.fd);
+        this->send_ack(it->first, flow);
+    }
     if (event.readable || event.closed || event.error)
         this->tcp_from_socket(it, now);
 }
@@ -599,7 +631,7 @@ void TunRelay::Impl::udp_from_tun(const UdpDatagram & datagram, Timestamp now)
 
 void TunRelay::Impl::udp_from_socket(UdpFlows::iterator it, Timestamp now)
 {
-    while (true)
+    for (int i = 0; i < max_packets_per_event; ++i)
     {
         auto received = it->second.socket.receive(read_buffer.data(), read_buffer.size());
         if (!received)
@@ -612,7 +644,7 @@ void TunRelay::Impl::udp_from_socket(UdpFlows::iterator it, Timestamp now)
 
 void TunRelay::Impl::read_tun(Timestamp now)
 {
-    while (!tun_lost)
+    for (int i = 0; i < max_packets_per_event && !tun_lost; ++i)
     {
         auto read = tun.read(read_buffer.data(), read_buffer.size());
         if (!read && read.error().code == ErrorCode::would_block)

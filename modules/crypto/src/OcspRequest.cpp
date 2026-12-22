@@ -152,7 +152,9 @@ Result<RevocationInfo>
     if (OCSP_resp_find_status(basic.get(), id, &cert_status, &reason, &revocation_time, &this_update, &next_update)
         != 1)
         return std::unexpected(Error(not_found, "ocsp response has no status for the certificate"));
-    if (OCSP_check_validity(this_update, next_update, validity_leeway_seconds, -1) != 1)
+    // openssl bounds the age of thisUpdate even with a nextUpdate: bound it only without one
+    const long max_age = next_update == nullptr ? max_age_without_next_update_seconds : -1;
+    if (OCSP_check_validity(this_update, next_update, validity_leeway_seconds, max_age) != 1)
     {
         ERR_clear_error();
         return std::unexpected(Error(invalid_argument, "ocsp response is outside its validity period"));

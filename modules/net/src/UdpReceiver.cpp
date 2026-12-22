@@ -2,6 +2,7 @@
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/NamedFactory.hpp>
 #include <sihd/util/Result.hpp>
+#include <sihd/util/build.hpp>
 
 using namespace sihd::util;
 
@@ -20,7 +21,7 @@ UdpReceiver::UdpReceiver(const std::string & name, Node *parent): Named(name, pa
     _poll.set_service_wait_stop(true);
     this->add_conf("poll_timeout", &UdpReceiver::set_poll_timeout);
     this->add_conf("reuseaddr", &UdpReceiver::set_reuseaddr);
-    this->set_reuseaddr(true);
+    this->set_reuseaddr(false);
 }
 
 UdpReceiver::~UdpReceiver()
@@ -66,6 +67,13 @@ bool UdpReceiver::socket_opened()
 
 Result<void> UdpReceiver::bind(const IpAddr & addr)
 {
+    // windows lets another process take a port that is not bound exclusively
+    if constexpr (build::is_windows)
+    {
+        if (!_reuseaddr)
+            SIHD_UNEXPECTED_LOG(_socket.set_exclusiveaddruse(true));
+    }
+
     return _socket.bind(addr);
 }
 

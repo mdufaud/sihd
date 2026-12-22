@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <sihd/net/IpAddr.hpp>
+#include <sihd/net/LoggerRecord.hpp>
 #include <sihd/net/NetInterface.hpp>
 #include <sihd/net/Socket.hpp>
 #include <sihd/sys/PluginLoader.hpp>
@@ -46,7 +47,7 @@ class RemoteLogCapture: public sihd::util::ALogger
 
         void log(const sihd::util::LogInfo & info, std::string_view msg) override
         {
-            if (info.thread_id == _test_thread || info.source != remote_source)
+            if (info.thread_id == _test_thread || !info.source.starts_with(remote_source))
                 return;
             {
                 auto lock = _waitable.guard();
@@ -76,6 +77,46 @@ class RemoteLogCapture: public sihd::util::ALogger
         sihd::util::Waitable _waitable;
         std::vector<LoggedRecord> _records;
 };
+
+class ModuleWarningCounter: public sihd::util::ALogger
+{
+    public:
+        ModuleWarningCounter(): ALogger("module-warnings") {}
+
+        void log(const sihd::util::LogInfo & info, [[maybe_unused]] std::string_view msg) override
+        {
+            if (info.source != "sihd::net" || info.level > sihd::util::LogLevel::warning)
+                return;
+            {
+                auto lock = _waitable.guard();
+                ++_count;
+            }
+            _waitable.notify_all();
+        }
+
+        bool wait_count(size_t count, sihd::util::Duration timeout)
+        {
+            return _waitable.wait_for(timeout, [&] { return _count >= count; });
+        }
+
+    private:
+        sihd::util::Waitable _waitable;
+        size_t _count = 0;
+};
+
+inline size_t control_bytes(std::string_view text)
+{
+    return std::count_if(text.begin(), text.end(), [](unsigned char byte) { return byte < 0x20 || byte == 0x7f; });
+}
+
+// thread name and message carry a line feed and ESC sequences, the source an ESC title sequence
+inline sihd::util::ArrByte control_bytes_record()
+{
+    const std::string source = std::string(RemoteLogCapture::remote_source) + "\x1b]0;title\x07";
+    sihd::util::LogInfo info(source, sihd::util::LogLevel::info);
+    info.thread_name = "thread\x1b[2J";
+    return sihd::net::LoggerRecord(info, "ok\nE forged line\x1b[2J").encode();
+}
 
 inline RemoteLogCapture *install_capture()
 {

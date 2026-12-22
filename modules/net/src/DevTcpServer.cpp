@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <set>
 
@@ -98,17 +99,18 @@ bool DevTcpServer::set_max_clients(size_t max)
 
 bool DevTcpServer::on_init()
 {
-    this->add_unlinked_channel_resizable("rx", Type::TYPE_BYTE, 1, _buffer_capacity);
-    this->add_unlinked_channel_resizable("tx", Type::TYPE_BYTE, 1, _buffer_capacity);
+    sihd::core::Channel *rx = this->add_unlinked_channel_resizable("rx", Type::TYPE_BYTE, 1, _buffer_capacity);
+    sihd::core::Channel *tx = this->add_unlinked_channel_resizable("tx", Type::TYPE_BYTE, 1, _buffer_capacity);
     this->add_unlinked_channel("client_count", Type::TYPE_INT, 1);
     const size_t frame_capacity = ClientFrame::header_size + _buffer_capacity;
     sihd::core::Channel *rx_from = this->add_unlinked_channel_resizable("rx_from", Type::TYPE_BYTE, 1, frame_capacity);
     sihd::core::Channel *tx_to = this->add_unlinked_channel_resizable("tx_to", Type::TYPE_BYTE, 1, frame_capacity);
     // the same payload sent twice by a client, or to a client, is two messages
-    if (rx_from != nullptr)
-        rx_from->set_write_on_change(false);
-    if (tx_to != nullptr)
-        tx_to->set_write_on_change(false);
+    for (sihd::core::Channel *channel : {rx, tx, rx_from, tx_to})
+    {
+        if (channel != nullptr)
+            channel->set_write_on_change(false);
+    }
     this->add_unlinked_channel("connected", Type::TYPE_ULONG, 1);
     this->add_unlinked_channel("disconnected", Type::TYPE_ULONG, 1);
     return true;
@@ -183,6 +185,8 @@ bool DevTcpServer::on_stop()
     _tcp_server.stop();
     _worker.stop_worker();
     _server_handler.remove_observer(this);
+    for (const BasicServerHandler::ClientPtr & client : _server_handler.clients())
+        _server_handler.remove_client(client);
     (void)_tcp_server.close();
     return true;
 }
@@ -243,6 +247,19 @@ void DevTcpServer::_send_to_one(const sihd::core::Channel *c)
         SIHD_LOG(warning, "DevTcpServer: could not send to client {}", frame.client_id());
 }
 
+void DevTcpServer::_publish_received(const BasicServerHandler::Client & client)
+{
+    const size_t total = client.read_array.byte_size();
+    const size_t chunk_capacity = std::max<size_t>(_buffer_capacity, 1);
+    for (size_t offset = 0; offset < total; offset += chunk_capacity)
+    {
+        const size_t size = std::min(chunk_capacity, total - offset);
+        const ArrCharView chunk(reinterpret_cast<const char *>(client.read_array.buf()) + offset, size);
+        _channel_rx->write(chunk);
+        _channel_rx_from->write(ClientFrame(client.id, chunk).encode());
+    }
+}
+
 void DevTcpServer::handle(BasicServerHandler *handler)
 {
     for (const auto & client : handler->new_clients())
@@ -252,15 +269,12 @@ void DevTcpServer::handle(BasicServerHandler *handler)
     std::set<uint64_t> gone;
     for (const auto & client : handler->read_activity())
     {
+        // the last payload comes with the close: it is published before the client goes
+        this->_publish_received(*client);
         if (client->disconnected || client->error)
         {
             handler->remove_client(client);
             gone.insert(client->id);
-        }
-        else
-        {
-            _channel_rx->write(client->read_array);
-            _channel_rx_from->write(ClientFrame(client->id, client->read_array).encode());
         }
     }
     for (const auto & client : handler->write_activity())
