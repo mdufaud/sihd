@@ -1,3 +1,7 @@
+#include <chrono>
+#include <string>
+#include <thread>
+
 #include <gtest/gtest.h>
 
 #include <sihd/util/Cache.hpp>
@@ -58,6 +62,7 @@ TEST_F(TestCache, test_override_ttl)
     EXPECT_EQ(stats->miss, 0u);
 
     constexpr std::chrono::nanoseconds override_data_cache_duration_ns(500);
+    std::this_thread::sleep_for(override_data_cache_duration_ns);
     auto & value2 = cache.get(1, override_data_cache_duration_ns);
     EXPECT_EQ(value2.a, 2);
     EXPECT_EQ(value2.b, "test");

@@ -42,7 +42,9 @@ class RingBuffer
             const size_t tail = (_head + _size) % this->capacity();
             const size_t first = std::min(count, this->capacity() - tail);
             std::copy_n(data, first, _buffer.data() + tail);
-            std::copy_n(data + first, count - first, _buffer.data());
+            // an unguarded empty copy trips a gcc 16 -Wstringop-overflow false positive in release builds
+            if (first < count)
+                std::copy_n(data + first, count - first, _buffer.data());
             _size += count;
             _writable_span_size = 0;
             return count;
@@ -108,7 +110,9 @@ class RingBuffer
                 return 0;
             const size_t first = std::min(count, this->capacity() - _head);
             std::copy_n(_buffer.data() + _head, first, out);
-            std::copy_n(_buffer.data(), count - first, out + first);
+            // guarded for the same warning as in write
+            if (first < count)
+                std::copy_n(_buffer.data(), count - first, out + first);
             return count;
         }
 
