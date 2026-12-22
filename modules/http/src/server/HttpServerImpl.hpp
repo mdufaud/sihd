@@ -138,19 +138,23 @@ struct HttpServer::Impl
 
         static std::unordered_map<std::string, std::string>
             parse_query_params(const std::vector<std::string> & uri_args);
+        // no web service: the authenticator of the server
         bool check_and_apply_auth(HttpSession *session, WebService *webservice, HttpRequest & request);
+        bool check_resource_auth(HttpSession *session, const std::string & path, bool found);
         bool send_response(HttpSession *session, HttpResponse & response);
         bool serve_webservice(HttpSession *session, WebService *webservice, HttpRequest & request);
         AuthResult parse_authorization(std::string_view auth_header_value, IHttpAuthenticator *authenticator);
         IHttpAuthenticator *get_authenticator_for(WebService *webservice);
 
+        bool has_oversized_header(struct lws *wsi);
         std::optional<std::string> get_header(struct lws *wsi, enum lws_token_indexes idx);
         // name must carry its trailing ':' as lws matches it verbatim
         std::optional<std::string> get_custom_header(struct lws *wsi, std::string_view name);
         void apply_request_headers(struct lws *wsi, HttpRequest & request);
         std::string get_client_ip(struct lws *wsi);
         std::vector<std::string> get_uri_args(struct lws *wsi);
-        bool send_404(struct lws *wsi, std::string_view html_404);
+        bool send_404(HttpSession *session, std::string_view html_404);
+        bool write_body(HttpSession *session, std::string_view body);
         // header-only error response, allow is the method list of a 405
         bool send_http_error(HttpSession *session, int code, const std::string & allow = {});
         // refuses the body: the response carries connection: close and the transaction
@@ -188,7 +192,7 @@ struct HttpServer::Impl
         bool pass_http_filter(struct lws *wsi, std::string_view uri);
 
         bool add_protocol(const char *name, lws_callback_function *callback, size_t struct_size, size_t tx_packet_size);
-        bool check_all_protocols(struct lws_context *context);
+        void wake_websockets(int service_thread_index);
 
         HttpServer *server;
 
@@ -217,7 +221,8 @@ struct HttpServer::Impl
 
         std::string page_404_path;
 
-        size_t max_request_size = 0;
+        size_t max_request_size = 1024 * 1024 * 1024;
+        bool resources_authenticated = true;
         size_t max_message_size = 1024 * 1024;
         size_t websocket_max_pending = 1024;
         std::mutex websocket_messages_mutex;
@@ -229,6 +234,8 @@ struct HttpServer::Impl
 
         size_t service_thread_count = 1;
         std::vector<std::thread> service_threads;
+        // lws lets a thread touch its own connections only: each one reads and writes its set
+        std::vector<std::unordered_set<struct lws *>> websockets_by_thread;
 
         std::mutex sessions_mutex;
         std::unordered_set<HttpSession *> active_sessions;

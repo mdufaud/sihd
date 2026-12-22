@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 
 #include <sihd/http/HttpRequest.hpp>
@@ -77,6 +78,12 @@ constexpr std::array<RequestHeader, 9> request_headers = {{
     {WSI_TOKEN_HTTP_REFERER, "referer"},
 }};
 
+// get_header reads such a header as absent
+bool is_oversized(struct lws *wsi, enum lws_token_indexes token)
+{
+    return lws_hdr_total_length(wsi, token) >= SIHD_HTTP_HEADER_VALUE_BUFSIZE;
+}
+
 bool has_line_break_or_nul(std::string_view str)
 {
     return str.find_first_of(std::string_view("\r\n\0", 3)) != std::string_view::npos;
@@ -142,7 +149,10 @@ int HttpServer::Impl::_lws_http_callback(struct lws *wsi,
 {
     int rc = 0;
     // lws also calls the first protocol for a websocket connection, whose session memory is not an HttpSession
-    const bool http_session = user != nullptr && lws_get_protocol(wsi)->callback == &Impl::_global_http_lws_callback;
+    // and before any connection to load the TLS certificates, with no protocol and the SSL_CTX as user
+    const lws_protocols *protocol = lws_get_protocol(wsi);
+    const bool http_session = user != nullptr && protocol != nullptr
+                              && protocol->callback == &Impl::_global_http_lws_callback;
     HttpSession *session = http_session ? (HttpSession *)user : nullptr;
     if (reason == LWS_CALLBACK_HTTP_BIND_PROTOCOL && session != nullptr)
         this->session_init(session);
@@ -341,7 +351,7 @@ int HttpServer::Impl::_lws_http_callback(struct lws *wsi,
         }
         case LWS_CALLBACK_EVENT_WAIT_CANCELLED:
         {
-            this->check_all_protocols(lws_get_context(wsi));
+            this->wake_websockets(lws_get_tsi(wsi));
             break;
         }
         default:
@@ -402,7 +412,16 @@ bool HttpServer::Impl::is_cors_preflight(struct lws *wsi)
 
 int HttpServer::Impl::on_http_request(HttpSession *session, const std::string & path)
 {
-    SIHD_LOG(debug, "HttpServer: {} request: {}", HttpRequest::type_str(session->request_type), path);
+    SIHD_LOG(debug,
+             "HttpServer: {} request: {}",
+             HttpRequest::type_str(session->request_type),
+             str::escape_control(path));
+
+    if (this->has_oversized_header(session->wsi))
+    {
+        this->reject_body(session, HttpStatus::RequestHeaderFieldsTooLarge);
+        return 0;
+    }
 
     if (session->request_type == HttpRequest::Options && this->is_cors_preflight(session->wsi))
     {
@@ -425,7 +444,10 @@ int HttpServer::Impl::on_http_request(HttpSession *session, const std::string & 
     }
 
     int rc = 0;
-    if (const auto resource_path = server->get_resource_path(path))
+    const auto resource_path = server->get_resource_path(path);
+    if (this->check_resource_auth(session, path, resource_path.has_value()) == false)
+        return 0;
+    if (resource_path)
     {
         std::string type = fmt::format("{}; charset={}", mime.get(fs::extension(resource_path.value())), encoding);
         if (lws_serve_http_file(session->wsi, resource_path.value().c_str(), type.c_str(), nullptr, 0) < 0)
@@ -484,7 +506,7 @@ int HttpServer::Impl::on_http_body(HttpSession *session, const uint8_t *buf, siz
 int HttpServer::Impl::on_http_body_end(HttpSession *session)
 {
     session->waiting_body = false;
-    session->body_stream.reset();
+    const std::unique_ptr<IBodyStream> body_stream = std::move(session->body_stream);
     if (session->reject_body)
     {
         session->new_request();
@@ -496,6 +518,22 @@ int HttpServer::Impl::on_http_body_end(HttpSession *session)
         SIHD_LOG(error, "HttpServer: body completed without a request");
         session->new_request();
         return -1;
+    }
+
+    // the stream runs in the lws callback frame: an exception would terminate
+    bool ended = false;
+    try
+    {
+        ended = body_stream == nullptr || body_stream->on_end(*session->request);
+    }
+    catch (const std::exception & error)
+    {
+        SIHD_LOG(error, "HttpServer: body stream threw: {}", error.what());
+    }
+    if (ended == false)
+    {
+        session->new_request();
+        return this->send_http_error(session, HttpStatus::InternalServerError) ? 0 : -1;
     }
     return this->serve_body(session);
 }
@@ -608,14 +646,16 @@ std::optional<size_t> HttpServer::Impl::resolve_body_length(HttpSession *session
     const std::string_view announced_length = request.http_header().find("content-length");
     if ((transfer_encoding.has_value() && transfer_encoding->empty() == false) || announced_length.empty())
     {
-        SIHD_LOG(warning, "HttpServer: no length for body of request to '{}'", webservice_name);
+        SIHD_LOG(warning, "HttpServer: no length for body of request to '{}'", str::escape_control(webservice_name));
         this->reject_body(session, HttpStatus::LengthRequired);
         return {};
     }
     const std::optional<size_t> content_length = request.http_header().content_length();
     if (content_length.has_value() == false)
     {
-        SIHD_LOG(warning, "HttpServer: invalid content length for request to '{}'", webservice_name);
+        SIHD_LOG(warning,
+                 "HttpServer: invalid content length for request to '{}'",
+                 str::escape_control(webservice_name));
         this->reject_body(session, HttpStatus::BadRequest);
         return {};
     }
@@ -625,7 +665,7 @@ std::optional<size_t> HttpServer::Impl::resolve_body_length(HttpSession *session
                  "HttpServer: request of {} bytes over the {}-byte limit to '{}'",
                  *content_length,
                  this->max_request_size,
-                 webservice_name);
+                 str::escape_control(webservice_name));
         this->reject_body(session, HttpStatus::PayloadTooLarge);
         return {};
     }
@@ -642,7 +682,9 @@ bool HttpServer::Impl::prepare_body_stream(HttpSession *session,
     const std::optional<std::string_view> content_type = request.http_header().content_type();
     if (webservice->body_stream() != nullptr && content_type.has_value() && Multipart::is_content_type(*content_type))
     {
-        SIHD_LOG(error, "HttpServer: '{}' streams its body and cannot also parse multipart", webservice_name);
+        SIHD_LOG(error,
+                 "HttpServer: '{}' streams its body and cannot also parse multipart",
+                 str::escape_control(webservice_name));
         this->reject_body(session, HttpStatus::InternalServerError);
         return false;
     }
@@ -658,7 +700,7 @@ bool HttpServer::Impl::prepare_body_stream(HttpSession *session,
                      "HttpServer: buffered body of {} bytes over the {}-byte limit to '{}'",
                      content_length,
                      this->max_buffered_request_size,
-                     webservice_name);
+                     str::escape_control(webservice_name));
             this->reject_body(session, HttpStatus::PayloadTooLarge);
             return false;
         }
@@ -666,7 +708,7 @@ bool HttpServer::Impl::prepare_body_stream(HttpSession *session,
     }
     if (session->body_stream == nullptr)
     {
-        SIHD_LOG(error, "HttpServer: cannot stream the body of request to '{}'", webservice_name);
+        SIHD_LOG(error, "HttpServer: cannot stream the body of request to '{}'", str::escape_control(webservice_name));
         this->reject_body(session, HttpStatus::InternalServerError);
         return false;
     }
@@ -686,6 +728,18 @@ std::unordered_map<std::string, std::string>
             params[arg] = "";
     }
     return params;
+}
+
+bool HttpServer::Impl::check_resource_auth(HttpSession *session, const std::string & path, bool found)
+{
+    const bool has_resources = !root_dir.empty() || !resources_path.empty();
+    if (!resources_authenticated || !has_resources || http_authenticator == nullptr)
+        return true;
+    // a missing file is refused as a file: only a web service answers with its own checks
+    if (!found && this->_get_webservice_from_path(path) != nullptr)
+        return true;
+    HttpRequest request(path, {}, session->request_type);
+    return this->check_and_apply_auth(session, nullptr, request);
 }
 
 bool HttpServer::Impl::check_and_apply_auth(HttpSession *session, WebService *webservice, HttpRequest & request)
@@ -716,8 +770,22 @@ bool HttpServer::Impl::check_and_apply_auth(HttpSession *session, WebService *we
     return true;
 }
 
+bool HttpServer::Impl::write_body(HttpSession *session, std::string_view body)
+{
+    // the client of a HEAD reads the next response where a body would start
+    if (body.empty() || session->request_type == HttpRequest::Head)
+        return true;
+    return lws_write(session->wsi, (unsigned char *)body.data(), body.size(), LWS_WRITE_HTTP_FINAL) == (int)body.size();
+}
+
 bool HttpServer::Impl::send_response(HttpSession *session, HttpResponse & response)
 {
+    if (response.is_streaming() && session->request_type == HttpRequest::Head)
+    {
+        if (this->send_http_headers(session->wsi, response) == false)
+            session->rc = -1;
+        return false;
+    }
     if (response.is_streaming())
     {
         // without a length the client only knows the body ended when the connection closes
@@ -749,11 +817,8 @@ bool HttpServer::Impl::send_response(HttpSession *session, HttpResponse & respon
         session->rc = -1;
         return false;
     }
-    if (data.size() > 0)
-    {
-        if (lws_write(session->wsi, (unsigned char *)data.buf(), data.size(), LWS_WRITE_HTTP_FINAL) < (int)data.size())
-            session->rc = -1;
-    }
+    if (this->write_body(session, std::string_view((const char *)data.buf(), data.size())) == false)
+        session->rc = -1;
     return false;
 }
 
@@ -777,7 +842,9 @@ bool HttpServer::Impl::serve_webservice(HttpSession *session, WebService *webser
             auto parsed = multipart.parse(request.content().cpp_str_view(), *content_type);
             if (parsed.has_value() == false)
             {
-                SIHD_LOG(warning, "HttpServer: malformed multipart body: {}", parsed.error().message);
+                SIHD_LOG(warning,
+                         "HttpServer: malformed multipart body: {}",
+                         str::escape_control(parsed.error().message));
                 this->send_http_error(session, HttpStatus::BadRequest);
                 return true;
             }
@@ -795,7 +862,7 @@ bool HttpServer::Impl::serve_webservice(HttpSession *session, WebService *webser
     }
     catch (const std::exception & error)
     {
-        SIHD_LOG(error, "HttpServer: handler of '{}' threw: {}", service_path, error.what());
+        SIHD_LOG(error, "HttpServer: handler of '{}' threw: {}", str::escape_control(service_path), error.what());
         this->send_http_error(session, HttpStatus::InternalServerError);
         return true;
     }
@@ -807,7 +874,7 @@ bool HttpServer::Impl::serve_webservice(HttpSession *session, WebService *webser
         SIHD_LOG(debug,
                  "HttpServer: {} not allowed on '{}'",
                  HttpRequest::type_str(request.request_type()),
-                 service_path);
+                 str::escape_control(service_path));
         this->send_http_error(session, HttpStatus::MethodNotAllowed, method_list_to_header(allowed));
         return true;
     }
@@ -858,9 +925,16 @@ HttpServer::Impl::AuthResult HttpServer::Impl::parse_authorization(std::string_v
 
 IHttpAuthenticator *HttpServer::Impl::get_authenticator_for(WebService *webservice)
 {
-    if (webservice->authenticator() != nullptr)
+    if (webservice != nullptr && webservice->authenticator() != nullptr)
         return webservice->authenticator();
     return http_authenticator;
+}
+
+bool HttpServer::Impl::has_oversized_header(struct lws *wsi)
+{
+    return is_oversized(wsi, WSI_TOKEN_HTTP_TRANSFER_ENCODING)
+           || std::ranges::any_of(request_headers,
+                                  [wsi](const RequestHeader & header) { return is_oversized(wsi, header.token); });
 }
 
 std::optional<std::string> HttpServer::Impl::get_header(struct lws *wsi, enum lws_token_indexes idx)
@@ -922,7 +996,7 @@ std::vector<std::string> HttpServer::Impl::get_uri_args(struct lws *wsi)
     return ret;
 }
 
-bool HttpServer::Impl::send_404(struct lws *wsi, std::string_view html_404)
+bool HttpServer::Impl::send_404(HttpSession *session, std::string_view html_404)
 {
     HttpResponse response;
     response.set_status(HttpStatus::NotFound);
@@ -930,25 +1004,22 @@ bool HttpServer::Impl::send_404(struct lws *wsi, std::string_view html_404)
     response.http_header().set_accept_charset(encoding);
     response.http_header().set_content_type(mime.get("html"), encoding);
     response.http_header().set_content_length(html_404.size());
-    if (this->send_http_headers(wsi, response) == false)
-        return false;
-    return lws_write(wsi, (unsigned char *)html_404.data(), html_404.size(), LWS_WRITE_HTTP_FINAL)
-           == (int)html_404.size();
+    return this->send_http_headers(session->wsi, response) && this->write_body(session, html_404);
 }
 
 bool HttpServer::Impl::serve_not_found(HttpSession *session, std::string_view path)
 {
     static constexpr std::string_view default_404 = "<html><body><h1>404 file not found</h1></body></html>";
-    SIHD_LOG(debug, "HttpServer: no entry point for '{}'", path);
+    SIHD_LOG(debug, "HttpServer: no entry point for '{}'", str::escape_control(path));
 
     std::string page;
     if (page_404_path.empty() == false)
     {
         if (auto content = fs::read_all(page_404_path); content.has_value())
-            return this->send_404(session->wsi, *content);
+            return this->send_404(session, *content);
         SIHD_LOG(warning, "HttpServer: cannot read the 404 page '{}'", page_404_path);
     }
-    return this->send_404(session->wsi, default_404);
+    return this->send_404(session, default_404);
 }
 
 bool HttpServer::Impl::send_http_error(HttpSession *session, int code, const std::string & allow)

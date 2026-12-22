@@ -60,6 +60,7 @@ HttpServer::HttpServer(const std::string & name, Node *parent): Node(name, paren
     this->add_conf("max_message_size", &HttpServer::set_max_message_size);
     this->add_conf("websocket_max_pending", &HttpServer::set_websocket_max_pending);
     this->add_conf("resource_path", &HttpServer::add_resource_path);
+    this->add_conf("resources_authenticated", &HttpServer::set_resources_authenticated);
     this->add_conf("websocket_origin", &HttpServer::add_websocket_origin);
     this->add_conf("service_thread_count", &HttpServer::set_service_thread_count);
 }
@@ -128,6 +129,12 @@ bool HttpServer::remove_resource_path(const std::string & path)
     auto it = _impl->resources_path.find(path);
     if (it != _impl->resources_path.end())
         _impl->resources_path.erase(it);
+    return true;
+}
+
+bool HttpServer::set_resources_authenticated(bool active)
+{
+    _impl->resources_authenticated = active;
     return true;
 }
 
@@ -235,7 +242,9 @@ bool HttpServer::on_start()
     {
         lws_info.ssl_cert_filepath = _impl->ssl_cert_path.c_str();
         lws_info.ssl_private_key_filepath = _impl->ssl_cert_key.c_str();
-        lws_info.options = LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
+        enable_lws_tls(lws_info);
+        // lws serves an HTTP/2 POST past the filter and before the session exists
+        lws_info.alpn = "http/1.1";
     }
 
     _impl->lws_context_ptr = lws_create_context(&lws_info);
@@ -261,6 +270,7 @@ bool HttpServer::on_start()
 
     // a stock libwebsockets defaults to LWS_MAX_SMP=1 and clamps: a tsi over its count is out of bounds
     const int effective_thread_count = lws_get_count_threads(_impl->lws_context_ptr);
+    _impl->websockets_by_thread.assign(effective_thread_count, {});
     for (int tsi = 1; tsi < effective_thread_count; ++tsi)
     {
         _impl->service_threads.emplace_back([this, tsi] {

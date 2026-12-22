@@ -74,15 +74,10 @@ bool HttpServer::Impl::add_protocol(const char *name,
     return lws_protocols_ptr != nullptr;
 }
 
-bool HttpServer::Impl::check_all_protocols(struct lws_context *context)
+void HttpServer::Impl::wake_websockets(int service_thread_index)
 {
-    size_t i = 1;
-    while (i < protocols_count)
-    {
-        lws_callback_on_writable_all_protocol(context, &lws_protocols_ptr[i]);
-        ++i;
-    }
-    return i > 1;
+    for (struct lws *wsi : websockets_by_thread[service_thread_index])
+        lws_callback_on_writable(wsi);
 }
 
 } // namespace sihd::http

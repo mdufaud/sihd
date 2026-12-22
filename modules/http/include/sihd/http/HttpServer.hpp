@@ -40,7 +40,7 @@ class HttpServer: public sihd::util::Node,
         bool set_cors_origin(std::string_view origin);
         // loopback by default, empty means every interface
         bool set_interface(std::string_view iface);
-        // 0 means no limit
+        // announced body of a request, 1 GiB by default, 0 means no limit
         bool set_max_request_size(size_t size);
         // a websocket message past it closes its connection, 0 means no limit
         bool set_max_message_size(size_t size);
@@ -49,6 +49,8 @@ class HttpServer: public sihd::util::Node,
 
         void set_http_filter(IHttpFilter *filter);
         void set_authenticator(IHttpAuthenticator *authenticator);
+        // false serves root_dir and the resource paths without the authenticator of the server
+        bool set_resources_authenticated(bool active);
         bool set_service_thread_count(size_t count);
 
         void request_stop();

@@ -75,4 +75,9 @@ bool BodyStreamFile::on_chunk(const HttpRequest & request, ArrCharView chunk)
     return *wrote == chunk.size();
 }
 
+bool BodyStreamFile::on_end([[maybe_unused]] const HttpRequest & request)
+{
+    return !SIHD_UNEXPECTED_LOG(_file.close());
+}
+
 } // namespace sihd::http

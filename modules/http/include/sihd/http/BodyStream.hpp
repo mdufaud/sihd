@@ -20,6 +20,8 @@ class IBodyStream: public sihd::util::ICloneable<IBodyStream>
         // the server clones the stream for each request and destroys the copy once the body
         // ended; returning false rejects the body and answers 500 Internal Server Error
         virtual bool on_chunk(const HttpRequest & request, sihd::util::ArrCharView chunk) = 0;
+        // after the last chunk and before the handler, not called for a rejected body; false answers 500 too
+        virtual bool on_end([[maybe_unused]] const HttpRequest & request) { return true; }
 };
 
 class BodyStreamFunc: public IBodyStream
@@ -53,6 +55,7 @@ class BodyStreamFile: public IBodyStream
 
         virtual IBodyStream *clone() const override;
         virtual bool on_chunk(const HttpRequest & request, sihd::util::ArrCharView chunk) override;
+        virtual bool on_end(const HttpRequest & request) override;
 
     private:
         BodyStreamFile(const BodyStreamFile & other);

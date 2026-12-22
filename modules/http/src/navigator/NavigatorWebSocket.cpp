@@ -222,7 +222,7 @@ Result<void> Navigator::Impl::ws_do_connect(std::string_view url, ZStringView pr
     ctx_info.gid = -1;
     ctx_info.uid = -1;
     if (scheme_is_ssl(parsed.scheme))
-        ctx_info.options = LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
+        enable_lws_tls(ctx_info);
 
     // Apply Navigator proxy config: lws otherwise silently uses the http_proxy env var.
     // A non-null http_proxy_address disables that env-var fallback ("" means no proxy).

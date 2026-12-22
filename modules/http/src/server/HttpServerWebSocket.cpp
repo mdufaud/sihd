@@ -61,6 +61,7 @@ int HttpServer::Impl::_lws_websocket_callback(struct lws *wsi,
             if (session != nullptr)
             {
                 session->opened = true;
+                websockets_by_thread[lws_get_tsi(wsi)].insert(wsi);
                 session->handler->on_open();
                 // a message queued before the switch found no writable connection to wake
                 if (session->connection->has_pending() || session->connection->close_requested())
@@ -98,6 +99,7 @@ int HttpServer::Impl::_lws_websocket_callback(struct lws *wsi,
         }
         case LWS_CALLBACK_WS_SERVER_DROP_PROTOCOL:
         {
+            websockets_by_thread[lws_get_tsi(wsi)].erase(wsi);
             // the last callback where lws still owns the session memory: CLOSED comes after it
             if (slot != nullptr)
                 this->close_websocket_session(slot);
@@ -144,7 +146,7 @@ bool HttpServer::Impl::open_websocket_session(struct lws *wsi, WebsocketSession 
     {
         SIHD_LOG(warning,
                  "HttpServer: websocket upgrade of '{}' refused by its handler",
-                 session->connection->request().url());
+                 str::escape_control(session->connection->request().url()));
         return false;
     }
     *slot = session.release();
@@ -190,6 +192,11 @@ std::optional<HttpRequest> HttpServer::Impl::make_upgrade_request(struct lws *ws
         SIHD_LOG(warning, "HttpServer: websocket upgrade refused, uri too long");
         return std::nullopt;
     }
+    if (this->has_oversized_header(wsi))
+    {
+        SIHD_LOG(warning, "HttpServer: websocket upgrade refused, header too long");
+        return std::nullopt;
+    }
     HttpRequest request(std::string(uri.data(), uri_len), this->get_uri_args(wsi), HttpRequest::Get);
     this->apply_request_headers(wsi, request);
     this->populate_request(wsi, request);
@@ -200,7 +207,9 @@ bool HttpServer::Impl::allow_websocket_upgrade(struct lws *wsi, HttpRequest & re
 {
     if (this->pass_http_filter(wsi, request.url()) == false)
     {
-        SIHD_LOG(warning, "HttpServer: websocket upgrade of '{}' refused by the filter", request.url());
+        SIHD_LOG(warning,
+                 "HttpServer: websocket upgrade of '{}' refused by the filter",
+                 str::escape_control(request.url()));
         return false;
     }
 

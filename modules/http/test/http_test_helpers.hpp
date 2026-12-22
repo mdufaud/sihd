@@ -625,12 +625,12 @@ class RawHttpClient
 
         bool connected() const { return _client.connected(); }
 
-        std::optional<sihd::http::HttpResponse> read_response()
+        std::optional<sihd::http::HttpResponse> read_response(bool has_body = true)
         {
             const size_t head_size = this->_read_head();
             if (head_size == 0)
                 return std::nullopt;
-            const size_t body_size = this->_announced_size(_buffer.substr(0, head_size));
+            const size_t body_size = has_body ? this->_announced_size(_buffer.substr(0, head_size)) : 0;
             while (_buffer.size() < head_size + body_size)
             {
                 if (this->_read_more() == false)

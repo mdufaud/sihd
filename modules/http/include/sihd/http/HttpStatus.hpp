@@ -35,6 +35,7 @@ constexpr uint32_t Conflict = 409;
 constexpr uint32_t Gone = 410;
 constexpr uint32_t PayloadTooLarge = 413;
 constexpr uint32_t TooManyRequests = 429;
+constexpr uint32_t RequestHeaderFieldsTooLarge = 431;
 
 constexpr uint32_t InternalServerError = 500;
 constexpr uint32_t NotImplemented = 501;
@@ -91,6 +92,8 @@ constexpr std::string_view to_string(uint32_t code)
             return "Payload Too Large";
         case TooManyRequests:
             return "Too Many Requests";
+        case RequestHeaderFieldsTooLarge:
+            return "Request Header Fields Too Large";
         case InternalServerError:
             return "Internal Server Error";
         case NotImplemented:

@@ -617,6 +617,122 @@ TEST_F(TestHttpServer, test_streaming_upload_stream_failure)
     EXPECT_FALSE(fs::is_file(bad_path));
 }
 
+TEST_F(TestHttpServer, test_streaming_upload_file_reports_a_full_device)
+{
+    if constexpr (!build::is_linux)
+        GTEST_SKIP() << "/dev/full is linux only";
+
+    ServerScope scope;
+    BodyStreamFile full_device("/dev/full");
+    int hits = 0;
+    scope.server._webservice->set_body_stream(&full_device);
+    scope.server._webservice->set_entry_point(
+        "upload",
+        [&hits](const HttpRequest &, HttpResponse & resp) {
+            ++hits;
+            resp.set_plain_content("ok");
+        },
+        HttpRequest::Post);
+    scope.start();
+
+    auto resp = sihd::http::post(loopback_url("localhost:3001/api/upload"), "small body");
+
+    ASSERT_TRUE(resp.has_value());
+    EXPECT_EQ(resp->status(), HttpStatus::InternalServerError);
+    EXPECT_EQ(hits, 0);
+}
+
+TEST_F(TestHttpServer, test_streamed_body_is_bounded_by_default)
+{
+    ServerScope scope;
+    BodyStreamFunc ignore_body([](const HttpRequest &, ArrCharView) { return true; });
+    scope.server._webservice->set_body_stream(&ignore_body);
+    scope.server._webservice->set_entry_point(
+        "upload",
+        [](const HttpRequest &, HttpResponse & resp) { resp.set_plain_content("ok"); },
+        HttpRequest::Post);
+    scope.start();
+    RawHttpClient client;
+    ASSERT_TRUE(client.connect());
+
+    ASSERT_TRUE(client.send("POST /api/upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1099511627776\r\n\r\n"));
+
+    auto resp = client.read_response();
+    ASSERT_TRUE(resp.has_value());
+    EXPECT_EQ(resp->status(), HttpStatus::PayloadTooLarge);
+}
+
+TEST_F(TestHttpServer, test_head_response_has_no_body)
+{
+    TmpDir tmp_dir;
+    ASSERT_TRUE(fs::write(fs::combine(tmp_dir.path(), "file.txt"), "file").has_value());
+    ServerScope scope;
+    scope.server.set_root_dir(tmp_dir.path());
+    scope.server._webservice->set_entry_point(
+        "stream",
+        [](const HttpRequest &, HttpResponse & resp) {
+            resp.http_header().set_content_length(4);
+            resp.set_stream_provider([](ArrByte & chunk) {
+                chunk.resize(4);
+                chunk.copy_from_bytes("data", 4);
+                return false;
+            });
+        },
+        HttpRequest::Head);
+    scope.server._webservice->set_entry_point(
+        "hello",
+        [](const HttpRequest &, HttpResponse & resp) { resp.set_plain_content("hello"); },
+        HttpRequest::Head);
+    scope.server._webservice->set_entry_point("hello", [](const HttpRequest &, HttpResponse & resp) {
+        resp.set_plain_content("hello");
+    });
+    scope.start();
+    RawHttpClient client;
+    ASSERT_TRUE(client.connect());
+    constexpr bool without_body = false;
+
+    for (const std::string_view path : {"/api/hello", "/api/stream", "/file.txt", "/missing"})
+    {
+        ASSERT_TRUE(client.send(fmt::format("HEAD {} HTTP/1.1\r\nHost: localhost\r\n\r\n", path)));
+        ASSERT_TRUE(client.read_response(without_body).has_value()) << path;
+        ASSERT_TRUE(client.send("GET /api/hello HTTP/1.1\r\nHost: localhost\r\n\r\n"));
+
+        auto next = client.read_response();
+
+        ASSERT_TRUE(next.has_value()) << path;
+        EXPECT_EQ(next->status(), HttpStatus::Ok);
+        EXPECT_EQ(next->content().cpp_str(), "hello");
+    }
+}
+
+TEST_F(TestHttpServer, test_websockets_of_several_service_threads)
+{
+    constexpr size_t clients_count = 8;
+    constexpr size_t messages_count = 20;
+    SimpleServerScope scope;
+    scope.server.set_service_thread_count(4);
+    scope.start();
+    std::atomic<size_t> echoed = 0;
+    std::vector<std::jthread> threads;
+
+    for (size_t client_idx = 0; client_idx < clients_count; ++client_idx)
+    {
+        threads.emplace_back([&echoed] {
+            SimpleWsClient client;
+            if (!client.connect(loopback_port(3001)) || !client.handshake("proto-two"))
+                return;
+            for (size_t message_idx = 0; message_idx < messages_count; ++message_idx)
+            {
+                if (client.send_text("hello") && client.recv_text() == "hello world")
+                    ++echoed;
+            }
+        });
+    }
+    threads.clear();
+
+    EXPECT_EQ(echoed, clients_count * messages_count);
+}
+
 TEST_F(TestHttpServer, test_streaming_upload_stream_not_set)
 {
     HttpRequest request("/upload", HttpRequest::Post);
