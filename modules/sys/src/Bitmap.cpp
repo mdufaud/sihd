@@ -274,7 +274,7 @@ bool Bitmap::save_bmp(const std::string & path) const
         return false;
 
     const auto wrote = file.write(bmp_data.data(), bmp_data.size());
-    return wrote && *wrote == bmp_data.size();
+    return wrote && *wrote == bmp_data.size() && file.close();
 }
 
 bool Bitmap::read_bmp(const std::string & path)

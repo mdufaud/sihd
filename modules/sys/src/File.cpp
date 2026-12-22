@@ -260,6 +260,9 @@ Result<void> File::open_tmpfile()
     FILE *opened = tmpfile();
     if (opened == nullptr)
         return std::unexpected(Error::from_errno("could not open temporary file"));
+#if !defined(__SIHD_WINDOWS__)
+    ::fcntl(fileno(opened), F_SETFD, FD_CLOEXEC);
+#endif
     return this->_replace_stream(opened, "");
 }
 
@@ -273,7 +276,7 @@ Result<void> File::open_tmp(const std::string & prefix, bool write_binary, const
     strcpy(path + prefix.size(), "XXXXXX");
     strcpy(path + prefix.size() + 6, suffix.c_str());
 #if !defined(__SIHD_WINDOWS__)
-    int fd = mkstemps(path, (int)suffix.size());
+    int fd = mkostemps(path, (int)suffix.size(), O_CLOEXEC);
     if (fd < 0)
         return std::unexpected(Error::from_errno("could not open temporary file"));
     FILE *opened = fdopen(fd, write_binary ? "w+b" : "w+");
@@ -319,7 +322,12 @@ Result<void> File::open(const std::string & path, const std::string & mode)
     // a refused path keeps the open file; flushed first so its close cannot write into a file the new open truncated
     if (_file_ptr != nullptr && fflush(_file_ptr) != 0)
         return std::unexpected(Error::from_errno("could not flush before opening '{}'", path));
+#if !defined(__SIHD_WINDOWS__)
+    // e: a started program does not inherit the file
+    FILE *opened = fopen(path.c_str(), (mode + "e").c_str());
+#else
     FILE *opened = fopen(path.c_str(), mode.c_str());
+#endif
     if (opened == nullptr)
         return std::unexpected(Error::from_errno("could not open '{}'", path));
     return this->_replace_stream(opened, path);
@@ -347,6 +355,9 @@ Result<void> File::open(const std::string & path, const OpenOptions & options)
         flags |= O_APPEND;
 #if defined(O_BINARY)
     flags |= O_BINARY;
+#endif
+#if defined(O_CLOEXEC)
+    flags |= O_CLOEXEC;
 #endif
     // fdopen never creates nor truncates: its mode only matches the descriptor access
     std::string mode = "rb";

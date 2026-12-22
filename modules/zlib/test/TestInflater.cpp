@@ -1,3 +1,4 @@
+#include <limits>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -80,6 +81,18 @@ TEST_F(TestInflater, test_inflater_output_limit)
     EXPECT_EQ(refused.error().message, "zlib inflate: output exceeds 999 bytes");
     ASSERT_TRUE(accepted.has_value()) << accepted.error().message;
     EXPECT_EQ(accepted->cpp_str_view(), text);
+}
+
+TEST_F(TestInflater, test_inflater_accepts_the_largest_output_limit)
+{
+    const std::string text = "payload";
+    const std::string compressed = compress_message(text);
+    Inflater unlimited(std::numeric_limits<size_t>::max());
+
+    Result<ArrByte> inflated = unlimited.inflate_message(ArrByteView(compressed));
+
+    ASSERT_TRUE(inflated.has_value()) << inflated.error().message;
+    EXPECT_EQ(inflated->cpp_str_view(), text);
 }
 
 TEST_F(TestInflater, test_inflater_grows_past_its_first_buffer)

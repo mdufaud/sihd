@@ -120,6 +120,11 @@ Error no_entry_error()
     return Error(not_initialized, "no entry loaded");
 }
 
+Error too_large_error(std::string_view entry_name, uint64_t max_size)
+{
+    return Error(overflow, "entry '{}' exceeds {} bytes", entry_name, max_size);
+}
+
 Result<void> add_source(zip_t *zip_ptr, const std::string & name, zip_source_t *source)
 {
     if (zip_ptr == nullptr)
@@ -171,7 +176,7 @@ struct ZipFile::ZipHandle
 
 ZipFile::ZipFile(): _zip_handle(std::make_unique<ZipHandle>())
 {
-    this->no_encrypt();
+    this->encrypt_in_aes_256();
 }
 
 ZipFile::ZipFile(const std::string & path, bool read_only, bool do_strict_checks): ZipFile()
@@ -481,8 +486,9 @@ Result<ssize_t> ZipFile::read_entry(const std::string & password)
         else
             _zip_handle->file.reset(zip_fopen_index(_zip_handle->archive.get(), _current_zip_entry.index, 0));
         if (_zip_handle->file.get() == nullptr)
-            return std::unexpected(
-                make_error(_zip_handle->archive.get(), "could not open entry '{}'", _current_zip_entry.name));
+            return std::unexpected(make_error(_zip_handle->archive.get(),
+                                              "could not open entry '{}'",
+                                              ZIP_ENTRY_NAME_OR_INDEX(_current_zip_entry)));
     }
 
     if (_buf.capacity() == 0)
@@ -517,6 +523,8 @@ Result<void> ZipFile::unchange_entry()
         return std::unexpected(make_error(_zip_handle->archive.get(),
                                           "could not remove changes to entry '{}'",
                                           ZIP_ENTRY_NAME_OR_INDEX(_current_zip_entry)));
+    // the change held the name; an entry added since the opening is gone and leaves no entry loaded
+    (void)this->load_entry(_current_zip_entry.index);
     return {};
 }
 
@@ -528,6 +536,8 @@ Result<void> ZipFile::remove_entry()
         return std::unexpected(make_error(_zip_handle->archive.get(),
                                           "could not remove entry '{}'",
                                           ZIP_ENTRY_NAME_OR_INDEX(_current_zip_entry)));
+    // the removal frees the name of a renamed entry, the index stays for read_next_entry
+    _current_zip_entry.name = zip_get_name(_zip_handle->archive.get(), _current_zip_entry.index, ZIP_FL_UNCHANGED);
     return {};
 }
 
@@ -576,6 +586,9 @@ Result<void> ZipFile::encrypt_entry(const std::string & password)
 {
     if (this->is_entry_loaded() == false)
         return std::unexpected(no_entry_error());
+    // without a method libzip keeps the content readable and reports a success
+    if (_encryption_method == ZIP_EM_NONE && !password.empty())
+        return std::unexpected(Error(invalid_argument, "a password needs an encryption method"));
     if (zip_file_set_encryption(_zip_handle->archive.get(),
                                 _current_zip_entry.index,
                                 _encryption_method,
@@ -658,7 +671,11 @@ Result<void> ZipFile::add_dir_from_fs(const std::string & name, const std::strin
             child_name.pop_back();
         // archive entry names always use '/', regardless of the host fs separator
         std::string entry_name = name + "/" + child_name;
-        if (auto added = this->add_from_fs(entry_name, fs::combine(path, child_name)); !added)
+        const std::string child_path = fs::combine(path, child_name);
+        // a link can leave the tree or loop
+        if (fs::is_symlink(child_path))
+            continue;
+        if (auto added = this->add_from_fs(entry_name, child_path); !added)
             return added;
     }
     return {};
@@ -675,7 +692,7 @@ Result<void> ZipFile::add_file_from_fs(const std::string & name, const std::stri
     return add_source(_zip_handle->archive.get(), name, source);
 }
 
-Result<void> ZipFile::dump_entry_to_fs(const std::string & path, const std::string & password)
+Result<void> ZipFile::dump_entry_to_fs(const std::string & path, const std::string & password, uint64_t max_size)
 {
     if (_zip_handle->archive == nullptr || !this->is_entry_loaded())
         return std::unexpected(no_entry_error());
@@ -686,6 +703,9 @@ Result<void> ZipFile::dump_entry_to_fs(const std::string & path, const std::stri
         SIHD_UNEXPECTED_RETURN(res);
         return {};
     }
+
+    if (_current_zip_entry.size > max_size)
+        return std::unexpected(too_large_error(this->entry_name(), max_size));
 
     // a previous partial read_entry left the entry midway: the dump starts it over
     _zip_handle->file.reset();
@@ -702,8 +722,16 @@ Result<void> ZipFile::dump_entry_to_fs(const std::string & path, const std::stri
         return std::unexpected(Error(io_error, "could not write entry '{}' to '{}'", _current_zip_entry.name, path));
     }
 
+    uint64_t written = 0;
     while (*read > 0)
     {
+        // an archive can declare less than it holds
+        written += static_cast<uint64_t>(*read);
+        if (written > max_size)
+        {
+            _zip_handle->file.reset();
+            return std::unexpected(too_large_error(this->entry_name(), max_size));
+        }
         auto wrote = file.write(_buf.data(), (size_t)*read);
         // a failed write leaves the entry half-read: drop the handle so a retry restarts it
         if (!wrote)
@@ -718,7 +746,7 @@ Result<void> ZipFile::dump_entry_to_fs(const std::string & path, const std::stri
         read = this->read_entry(password);
         SIHD_UNEXPECTED_RETURN(read);
     }
-    return {};
+    return file.close();
 }
 
 } // namespace sihd::zip

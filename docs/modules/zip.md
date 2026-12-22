@@ -14,8 +14,8 @@ ZIP archive creation, extraction, inspection and editing on libzip. `ZipFile` is
 
 ### One-shot functions
 
-- `zip(root_dir_path, archive_path)`: archives a directory tree.
-- `unzip(archive_path, unzip_file_path)`: extracts an archive into a directory.
+- `zip(root_dir_path, archive_path)`: archives a directory tree. The links under the root are left out.
+- `unzip(archive_path, unzip_file_path, options = {})`: extracts an archive into a directory and creates the missing directories. An entry outside the directory is refused with `permission_denied`. `UnzipOptions` limits the bytes written (`max_size`, 4 GiB) and the entries (`max_entries`, 100000), `0` disables a limit; past one the error is `overflow` and the entries before it stay extracted.
 - `list_entries(archive_path)`: returns the entry names of an archive.
 
 ### Archive handle
@@ -32,12 +32,12 @@ ZIP archive creation, extraction, inspection and editing on libzip. `ZipFile` is
 - `read_entry(password = "")`: reads a chunk of the selected entry into the internal buffer, returns the byte count, `0` at end; `get_read_data(view)` gives access to that chunk.
 - `read_next()`: `IReader` variant of `read_entry`, returns `Result<bool>`.
 - `set_buffer_size(size)`: size of the internal read buffer.
-- `dump_entry_to_fs(path, password = "")`: writes the selected entry to disk, or creates a directory for a directory entry. The whole entry is written, even after a partial `read_entry`. A refused entry (wrong password) leaves an existing destination untouched.
+- `dump_entry_to_fs(path, password = "", max_size = no limit)`: writes the selected entry to disk, or creates a directory for a directory entry. The whole entry is written, even after a partial `read_entry`. A refused entry (wrong password) leaves an existing destination untouched. An entry over `max_size` bytes is refused with `overflow`.
 
 ### Editing entries
 
 - `add_dir(name)`, `add_file(name, view)`: add entries in memory; the view must stay valid until `close()` or `discard()`.
-- `add_from_fs(name, path)`, `add_file_from_fs(name, path)`, `add_dir_from_fs(name, path)`: add a file or directory from disk, the directory variant recursively.
+- `add_from_fs(name, path)`, `add_file_from_fs(name, path)`, `add_dir_from_fs(name, path)`: add a file or directory from disk, the directory variant recursively and without the links it holds.
 - `replace_entry(view)`: replaces the content of the selected entry.
 - `rename_entry(name)`, `remove_entry()`, `unchange_entry()`: rename, delete or revert the selected entry.
 - `modify_entry_time(timestamp)`, `comment_entry(comment)`: entry time and comment.
@@ -47,7 +47,7 @@ ZIP archive creation, extraction, inspection and editing on libzip. `ZipFile` is
 - `set_password(password)`: default password for encrypted content.
 - `set_aes_encryption(aes)`: selects the method by bit size (`0`, `128`, `192`, `256`) used by `encrypt_entry` and `encrypt_all`; other values are refused.
 - `no_encrypt()`, `encrypt_in_aes_128()`, `encrypt_in_aes_192()`, `encrypt_in_aes_256()`: set the method used by `encrypt_entry` and `encrypt_all`.
-- `encrypt_entry(password)`, `encrypt_all(password)`: encrypt the selected entry or every current entry.
+- `encrypt_entry(password)`, `encrypt_all(password)`: encrypt the selected entry or every current entry, in AES-256 unless another method is set. A password after `no_encrypt()` is `invalid_argument`.
 
 ## Example
 

@@ -68,5 +68,10 @@ local extracted = assert(io.open(dest .. "/data/hello.txt", "r"))
 assert(extracted:read("*a") == content)
 extracted:close()
 
+local extracted_ok, limit = pcall(zip.unzip, archive, dest, {max_size = #content - 1})
+assert(not extracted_ok)
+assert(limit.message == string.format("entry 'data/hello.txt' exceeds %d bytes", #content - 1), limit.message)
+zip.unzip(archive, dest, {max_size = #content, max_entries = 0})
+
 os.remove(src_path)
 os.remove(archive)

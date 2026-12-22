@@ -4,9 +4,12 @@
 #include <gtest/gtest.h>
 
 #include <sihd/sys/Bitmap.hpp>
+#include <sihd/sys/TmpDir.hpp>
+#include <sihd/util/build.hpp>
 
 namespace test
 {
+using namespace sihd::util;
 using namespace sihd::sys;
 
 class TestBitmap: public ::testing::Test
@@ -119,6 +122,25 @@ TEST_F(TestBitmap, test_bitmap_bmp_roundtrip)
     Color pixel = bmp2.get(0, 0);
     EXPECT_EQ(pixel.blue, 255);
     EXPECT_EQ(pixel.red, 0);
+}
+
+TEST_F(TestBitmap, test_bitmap_save_reports_a_full_device)
+{
+    if constexpr (!build::is_linux)
+        GTEST_SKIP() << "/dev/full is linux only";
+
+    const Bitmap bitmap(4, 4, 32);
+
+    EXPECT_FALSE(bitmap.save_bmp("/dev/full"));
+}
+
+TEST_F(TestBitmap, test_bitmap_read_refuses_a_directory)
+{
+    const TmpDir tmp_dir;
+    Bitmap bitmap;
+
+    EXPECT_FALSE(bitmap.read_bmp(tmp_dir.path()));
+    EXPECT_FALSE(bitmap.read_bmp("test/resources"));
 }
 
 TEST_F(TestBitmap, test_bitmap_bitfield_headers)

@@ -194,6 +194,20 @@ TEST_F(TestFS, test_fs_jail)
 #endif
 }
 
+TEST_F(TestFS, test_fs_jail_relative_root_is_the_working_directory)
+{
+    const std::string working_directory = fs::cwd();
+
+    for (const std::string_view root : {".", "./", "not_created/.."})
+    {
+        EXPECT_EQ(jailed(root, "not_created.txt"), fs::combine(working_directory, "not_created.txt")) << root;
+        EXPECT_EQ(jailed(root, "/not_created.txt"), fs::combine(working_directory, "not_created.txt")) << root;
+        EXPECT_EQ(jailed(root, "../../not_created.txt"),
+                  fmt::format("refused: path '../../not_created.txt' escapes '{}'", working_directory))
+            << root;
+    }
+}
+
 TEST_F(TestFS, test_fs_jail_real_files)
 {
     TmpDir tmp;
@@ -289,6 +303,53 @@ TEST_F(TestFS, test_fs_creation)
     EXPECT_TRUE(fs::remove_directories(sandbox_path).has_value());
     EXPECT_FALSE(fs::is_dir(path_to_test));
     EXPECT_TRUE(fs::is_dir(sandbox_path));
+}
+
+TEST_F(TestFS, test_fs_remove_directories_refuses_a_link)
+{
+    if constexpr (build::is_windows)
+        GTEST_SKIP() << "making a link needs a privilege on windows";
+
+    TmpDir tmp_dir;
+    ASSERT_TRUE(tmp_dir);
+    const std::string target = fs::combine(tmp_dir.path(), "target");
+    const std::string link = fs::combine(tmp_dir.path(), "link");
+    ASSERT_TRUE(std::filesystem::create_directories(fs::combine(target, "kept")));
+    ASSERT_TRUE(fs::make_dir_link(target, link).has_value());
+
+    EXPECT_FALSE(fs::remove_directories(link).has_value());
+    EXPECT_FALSE(fs::remove_directories(link + "/").has_value());
+
+    EXPECT_EQ(fs::children(target), std::vector<std::string> {"kept/"});
+}
+
+TEST_F(TestFS, test_fs_write_reports_a_full_device)
+{
+    if constexpr (!build::is_linux)
+        GTEST_SKIP() << "/dev/full is linux only";
+
+    const auto written = fs::write("/dev/full", "data");
+
+    ASSERT_FALSE(written.has_value());
+    EXPECT_EQ(written.error().message, "could not close file: No space left on device");
+}
+
+TEST_F(TestFS, test_fs_copy_file_drops_the_setuid_and_setgid_bits)
+{
+    if constexpr (build::is_windows)
+        GTEST_SKIP() << "no setuid bit on windows";
+
+    TmpDir tmp_dir;
+    ASSERT_TRUE(tmp_dir);
+    const std::string source = fs::combine(tmp_dir.path(), "source");
+    const std::string copy = fs::combine(tmp_dir.path(), "copy");
+    ASSERT_TRUE(fs::write(source, "data").has_value());
+    ASSERT_TRUE(fs::permission_set(source, 06755).has_value());
+    ASSERT_EQ(fs::permission_get(source), 06755U);
+
+    ASSERT_TRUE(fs::copy_file(source, copy).has_value());
+
+    EXPECT_EQ(fs::permission_get(copy), 0755U);
 }
 
 TEST_F(TestFS, test_fs_remove_directories_keeps_link_target)

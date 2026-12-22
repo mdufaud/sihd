@@ -19,7 +19,8 @@
 #include <sihd/util/build.hpp>
 #include <sihd/util/str.hpp>
 
-// home/exe paths, children iteration, truncation, mount/storage queries, chdir, tmp dirs: src/linux|windows/fs.cpp
+// home/exe paths, children iteration and removal, truncation, mount/storage queries, chdir, tmp dirs:
+// src/linux|windows/fs.cpp
 
 using namespace sihd::util;
 using enum sihd::util::ErrorCode;
@@ -104,7 +105,7 @@ Result<void> write_with_mode(const std::string & path, std::string_view view, co
         SIHD_UNEXPECTED_RETURN(wrote);
     if (*wrote != view.size())
         return std::unexpected(Error(io_error, "short write to '{}'", path));
-    return {};
+    return file.close();
 }
 
 } // namespace
@@ -245,21 +246,6 @@ Result<void> remove_directory(ZStringView path)
         return std::unexpected(Error::from_errno("could not remove directory '{}'", path));
     }
     return {};
-}
-
-Result<void> remove_directories(const std::string & path)
-{
-    std::vector<std::string> children = recursive_children(path);
-    Result<void> res = {};
-    for (auto it = children.rbegin(); it != children.rend(); ++it)
-    {
-        // posix rmdir refuses a link to a directory, windows removes that link as a directory
-        const bool as_directory = is_dir(*it) && (build::is_windows || !is_symlink(*it));
-        auto removed = as_directory ? remove_directory(*it) : remove_file(*it);
-        if (!removed && res)
-            res = std::move(removed);
-    }
-    return res;
 }
 
 Result<void> make_directory(ZStringView path, unsigned int mode);
@@ -527,7 +513,16 @@ Result<std::string> jail(std::string_view root_view, std::string_view path_view)
     if (root_view.empty())
         return std::string(path_view);
 
-    std::string root = normalize(with_one_separator(std::string(root_view)));
+    std::string root = with_one_separator(std::string(root_view));
+    // a relative root normalizes to nothing for ".", and an empty root holds every path
+    if (!is_absolute(root) && root[0] != g_separator_char)
+    {
+        const std::string working_directory = with_one_separator(cwd());
+        if (working_directory.empty())
+            return std::unexpected(Error::from_errno("could not resolve the relative root '{}'", root_view));
+        root = combine(working_directory, root);
+    }
+    root = normalize(root);
     while (root.size() > 1 && root.back() == g_separator_char)
         root.pop_back();
 

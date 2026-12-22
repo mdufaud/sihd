@@ -322,6 +322,26 @@ std::vector<std::string> recursive_children(const std::string & path, uint32_t m
     return ret;
 }
 
+Result<void> remove_directories(const std::string & path)
+{
+    std::string root = path;
+    while (root.size() > 1 && root.back() == sep())
+        root.pop_back();
+    if (is_symlink(root))
+        return std::unexpected(Error(invalid_argument, "'{}' is a link", path));
+
+    std::vector<std::string> children = recursive_children(root);
+    Result<void> res = {};
+    for (auto it = children.rbegin(); it != children.rend(); ++it)
+    {
+        // a link to a directory is removed as a directory
+        auto removed = is_dir(*it) ? remove_directory(*it) : remove_file(*it);
+        if (!removed && res)
+            res = std::move(removed);
+    }
+    return res;
+}
+
 Result<void> truncate(ZStringView path, int64_t size)
 {
     int fd = _open(path.c_str(), _O_WRONLY);

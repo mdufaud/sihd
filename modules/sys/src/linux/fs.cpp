@@ -208,6 +208,45 @@ bool is_dir_entry(const std::string & entry_path, unsigned char type)
     return is_dir(entry_path) && !is_symlink(entry_path);
 }
 
+// takes the descriptor: the walk stays in the tree when a directory is swapped for a link meanwhile
+void remove_children(int fd, const std::string & path, Result<void> & res)
+{
+    DIR *dir_ptr = ::fdopendir(fd);
+    if (dir_ptr == nullptr)
+    {
+        if (res)
+            res = std::unexpected(Error::from_errno("could not read directory '{}'", path));
+        ::close(fd);
+        return;
+    }
+
+    std::vector<std::string> names;
+    while (const struct dirent *dirent = ::readdir(dir_ptr))
+    {
+        if (strcmp(dirent->d_name, ".") != 0 && strcmp(dirent->d_name, "..") != 0)
+            names.emplace_back(dirent->d_name);
+    }
+
+    for (const std::string & name : names)
+    {
+        const std::string child_path = combine(path, name);
+        struct stat s;
+        const bool is_directory = ::fstatat(fd, name.c_str(), &s, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(s.st_mode);
+        if (is_directory)
+        {
+            const int child_fd = ::openat(fd, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (child_fd >= 0)
+                remove_children(child_fd, child_path, res);
+        }
+        if (::unlinkat(fd, name.c_str(), is_directory ? AT_REMOVEDIR : 0) != 0 && res)
+        {
+            const std::string_view kind = is_directory ? "directory" : "file";
+            res = std::unexpected(Error::from_errno("could not remove {} '{}'", kind, child_path));
+        }
+    }
+    ::closedir(dir_ptr);
+}
+
 void get_recursive_children(const std::string & path,
                             std::vector<std::string> & children,
                             uint32_t current_depth,
@@ -463,6 +502,23 @@ std::vector<std::string> children(const std::string & path)
     return ret;
 }
 
+Result<void> remove_directories(const std::string & path)
+{
+    std::string root = path;
+    while (root.size() > 1 && root.back() == sep())
+        root.pop_back();
+
+    const int fd = ::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0 && errno == ENOENT)
+        return {};
+    if (fd < 0)
+        return std::unexpected(Error::from_errno("could not open directory '{}'", path));
+
+    Result<void> res = {};
+    remove_children(fd, root, res);
+    return res;
+}
+
 Result<void> truncate(ZStringView path, int64_t size)
 {
     if (::truncate(path.c_str(), static_cast<off_t>(size)) != 0)
@@ -476,7 +532,7 @@ Result<void> copy_file(const std::string & from,
                        const std::string & to,
                        const std::function<bool(uint64_t, uint64_t)> & progress)
 {
-    int in_fd = ::open(from.c_str(), O_RDONLY);
+    int in_fd = ::open(from.c_str(), O_RDONLY | O_CLOEXEC);
     if (in_fd < 0)
     {
         return std::unexpected(Error::from_errno("could not open '{}' for copy", from));
@@ -499,17 +555,25 @@ Result<void> copy_file(const std::string & from,
 
     // opening the destination would truncate the source itself
     struct stat dst;
-    if (::stat(to.c_str(), &dst) == 0 && dst.st_dev == s.st_dev && dst.st_ino == s.st_ino)
+    const bool has_dst = ::stat(to.c_str(), &dst) == 0;
+    if (has_dst && dst.st_dev == s.st_dev && dst.st_ino == s.st_ino)
     {
         ::close(in_fd);
         return std::unexpected(Error(invalid_argument, "'{}' and '{}' are the same file", from, to));
+    }
+    // realpath follows a link planted in a sticky directory, which the kernel refuses to follow (protected_symlinks)
+    if (!has_dst && errno == EACCES)
+    {
+        std::unexpected<Error> ret(Error::from_errno("could not access '{}'", to));
+        ::close(in_fd);
+        return ret;
     }
 
     // copied beside the destination then renamed over it: a failed copy keeps the old one, a link is followed as cp
     const std::string resolved = is_symlink(to) ? realpath(to) : "";
     const std::string target = resolved.empty() ? to : resolved;
     std::string tmp_path = target + ".sihd-XXXXXX";
-    int out_fd = ::mkstemp(tmp_path.data());
+    int out_fd = ::mkostemp(tmp_path.data(), O_CLOEXEC);
     if (out_fd < 0)
     {
         std::unexpected<Error> ret(Error::from_errno("could not create a temporary copy of '{}'", to));
@@ -549,8 +613,8 @@ Result<void> copy_file(const std::string & from,
     }
     ::close(in_fd);
     Result<void> res {};
-    // CopyFile2 preserves the source metadata; mirror it for symmetry
-    if (::fchmod(out_fd, s.st_mode & 07777) != 0)
+    // CopyFile2 preserves the source metadata; mirror it for symmetry, without the setuid and setgid bits as cp
+    if (::fchmod(out_fd, s.st_mode & 0777) != 0)
     {
         res = std::unexpected(Error::from_errno("could not preserve permissions of '{}'", to));
     }

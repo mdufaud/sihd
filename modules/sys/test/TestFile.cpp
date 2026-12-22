@@ -2,6 +2,10 @@
 
 #include <gtest/gtest.h>
 
+#if !defined(__SIHD_WINDOWS__)
+# include <fcntl.h>
+#endif
+
 #include <sihd/sys/File.hpp>
 #include <sihd/sys/TmpDir.hpp>
 #include <sihd/sys/fs.hpp>
@@ -43,6 +47,15 @@ class TestFile: public ::testing::Test
         static ErrorCode refusal(const Result<T> & result)
         {
             return result ? ErrorCode::none : result.error().code;
+        }
+
+        static bool is_inherited([[maybe_unused]] const File & file)
+        {
+#if !defined(__SIHD_WINDOWS__)
+            return (::fcntl(file.fd(), F_GETFD) & FD_CLOEXEC) == 0;
+#else
+            return false;
+#endif
         }
 
         static std::string read_kept(File & file)
@@ -440,6 +453,24 @@ TEST_F(TestFile, test_file_open_options_refuses_misuse)
     std::string read;
     ASSERT_TRUE(file.read(read, 4).has_value());
     EXPECT_EQ(read, "kept");
+}
+
+TEST_F(TestFile, test_file_is_not_inherited_by_a_started_program)
+{
+    TmpDir tmp_dir;
+    ASSERT_TRUE(tmp_dir);
+    const std::string path = fs::combine(tmp_dir.path(), "private.txt");
+
+    File from_mode;
+    File from_options;
+    File temporary;
+    ASSERT_TRUE(from_mode.open(path, "w").has_value());
+    ASSERT_TRUE(from_options.open(path, File::OpenOptions {.read = true}).has_value());
+    ASSERT_TRUE(temporary.open_tmp(fs::combine(tmp_dir.path(), "tmp_"), true).has_value());
+
+    EXPECT_FALSE(is_inherited(from_mode));
+    EXPECT_FALSE(is_inherited(from_options));
+    EXPECT_FALSE(is_inherited(temporary));
 }
 
 TEST_F(TestFile, test_file_open_tmp)

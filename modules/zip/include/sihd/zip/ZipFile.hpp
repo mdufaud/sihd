@@ -1,6 +1,9 @@
 #ifndef __SIHD_ZIP_ZIPFILE_HPP__
 #define __SIHD_ZIP_ZIPFILE_HPP__
 
+#include <cstdint>
+#include <limits>
+#include <string>
 #include <string_view>
 
 #include <sihd/util/Array.hpp>
@@ -89,7 +92,10 @@ class ZipFile: public sihd::util::IReader
         sihd::util::Result<void> add_dir_from_fs(const std::string & name, const std::string & path);
         sihd::util::Result<void> add_file_from_fs(const std::string & name, const std::string & path);
 
-        sihd::util::Result<void> dump_entry_to_fs(const std::string & path, const std::string & password = "");
+        // overflow when the entry holds more than max_size bytes
+        sihd::util::Result<void> dump_entry_to_fs(const std::string & path,
+                                                  const std::string & password = "",
+                                                  uint64_t max_size = std::numeric_limits<uint64_t>::max());
 
     protected:
 

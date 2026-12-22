@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstdint>
 #include <stdexcept>
 
 #include <sihd/zlib/Inflater.hpp>
@@ -28,7 +29,8 @@ Result<int> inflate_once(z_stream & stream,
     if (produced == out.size())
     {
         // one byte past the limit tells an overflow from an output of exactly the limit
-        const size_t grown_size = std::min(std::max(out.size() * 2, first_output_size), max_output_size + 1);
+        const size_t largest_size = max_output_size == SIZE_MAX ? SIZE_MAX : max_output_size + 1;
+        const size_t grown_size = std::min(std::max(out.size() * 2, first_output_size), largest_size);
         if (out.resize(grown_size) == false)
             return std::unexpected(Error(ErrorCode::out_of_memory, "zlib inflate: cannot grow its output"));
     }

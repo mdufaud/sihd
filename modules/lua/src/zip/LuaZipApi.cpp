@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <string>
 
 // clang-format off
@@ -16,6 +17,28 @@ namespace sihd::lua
 using namespace sihd::zip;
 using namespace sihd::util;
 
+namespace
+{
+
+UnzipOptions to_unzip_options(luabridge::LuaRef ref)
+{
+    UnzipOptions options;
+    // a missing parameter is LUA_TNONE, an explicit nil is LUA_TNIL
+    if (ref.type() == LUA_TNONE || ref.isNil())
+        return options;
+    if (!ref.isTable())
+        throw std::invalid_argument("zip: unzip options must be a table");
+    const luabridge::LuaRef max_size = ref["max_size"];
+    const luabridge::LuaRef max_entries = ref["max_entries"];
+    if (!max_size.isNil())
+        options.max_size = max_size.cast<uint64_t>().value();
+    if (!max_entries.isNil())
+        options.max_entries = max_entries.cast<size_t>().value();
+    return options;
+}
+
+} // namespace
+
 void LuaZipApi::load_all(Vm & vm)
 {
     LuaZipApi::load_base(vm);
@@ -32,8 +55,9 @@ void LuaZipApi::load_base(Vm & vm)
         .addFunction("zip", checked<+[](const std::string & root_dir, const std::string & archive) {
                          return sihd::zip::zip(root_dir, archive);
                      }>)
-        .addFunction("unzip", checked<+[](const std::string & archive, const std::string & dest) {
-                         return sihd::zip::unzip(archive, dest);
+        .addFunction("unzip",
+                     checked<+[](const std::string & archive, const std::string & dest, luabridge::LuaRef options) {
+                         return sihd::zip::unzip(archive, dest, to_unzip_options(options));
                      }>)
         .beginClass<ZipFile>("ZipFile")
         .addConstructor<void (*)()>()

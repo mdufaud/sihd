@@ -4,6 +4,7 @@
 #include <sihd/sys/fs.hpp>
 #include <sihd/util/Array.hpp>
 #include <sihd/util/Logger.hpp>
+#include <sihd/util/build.hpp>
 #include <sihd/util/str.hpp>
 #include <sihd/zip/ZipFile.hpp>
 
@@ -487,6 +488,161 @@ TEST_F(TestZipFile, test_zip_next_entry_skips_a_removed_entry)
     ASSERT_TRUE(next.has_value()) << next.error().message;
     EXPECT_TRUE(*next);
     EXPECT_EQ(zip.entry_name(), "c");
+}
+
+TEST_F(TestZipFile, test_zip_encrypts_without_choosing_a_method)
+{
+    const TmpDir tmp_dir;
+    const std::string zip_path = fs::combine(tmp_dir.path(), "secret.zip");
+    {
+        ZipFile zip(zip_path);
+        ASSERT_TRUE(zip.add_file("a.txt", "secret a").has_value());
+        ASSERT_TRUE(zip.add_file("b.txt", "secret b").has_value());
+        ASSERT_TRUE(zip.close().has_value());
+    }
+    {
+        ZipFile zip(zip_path);
+        ASSERT_TRUE(zip.load_entry("a.txt").has_value());
+        ASSERT_TRUE(zip.encrypt_entry("pw").has_value());
+        ASSERT_TRUE(zip.close().has_value());
+    }
+
+    ZipFile zip(zip_path, true);
+
+    ASSERT_TRUE(zip.load_entry("a.txt").has_value());
+    EXPECT_FALSE(zip.read_entry().has_value());
+    ASSERT_TRUE(zip.load_entry("a.txt").has_value());
+    EXPECT_EQ(zip.read_entry("pw").value_or(-1), 8);
+    ASSERT_TRUE(zip.load_entry("b.txt").has_value());
+    EXPECT_EQ(zip.read_entry().value_or(-1), 8);
+}
+
+TEST_F(TestZipFile, test_zip_encrypt_all_leaves_nothing_readable)
+{
+    const TmpDir tmp_dir;
+    const std::string zip_path = fs::combine(tmp_dir.path(), "secret.zip");
+    {
+        ZipFile zip(zip_path);
+        ASSERT_TRUE(zip.add_dir("dir").has_value());
+        ASSERT_TRUE(zip.add_file("dir/a.txt", "secret a").has_value());
+        ASSERT_TRUE(zip.add_file("b.txt", "secret b").has_value());
+        ASSERT_TRUE(zip.close().has_value());
+    }
+    {
+        ZipFile zip(zip_path);
+        ASSERT_TRUE(zip.encrypt_all("pw").has_value());
+        ASSERT_TRUE(zip.close().has_value());
+    }
+
+    ZipFile zip(zip_path, true);
+
+    for (const std::string entry_name : {"dir/a.txt", "b.txt"})
+    {
+        ASSERT_TRUE(zip.load_entry(entry_name).has_value());
+        EXPECT_FALSE(zip.read_entry().has_value()) << entry_name;
+        ASSERT_TRUE(zip.load_entry(entry_name).has_value());
+        EXPECT_EQ(zip.read_entry("pw").value_or(-1), 8) << entry_name;
+    }
+}
+
+TEST_F(TestZipFile, test_zip_refuses_a_password_when_encryption_is_off)
+{
+    const TmpDir tmp_dir;
+    ZipFile zip(fs::combine(tmp_dir.path(), "plain.zip"));
+    ASSERT_TRUE(zip.add_file("a.txt", "secret").has_value());
+    ASSERT_TRUE(zip.load_entry("a.txt").has_value());
+    zip.no_encrypt();
+
+    const auto encrypted = zip.encrypt_entry("pw");
+
+    ASSERT_FALSE(encrypted.has_value());
+    EXPECT_EQ(encrypted.error().code, invalid_argument);
+}
+
+TEST_F(TestZipFile, test_zip_unchange_entry_restores_the_name)
+{
+    const TmpDir tmp_dir;
+    const std::string zip_path = fs::combine(tmp_dir.path(), "names.zip");
+    {
+        ZipFile zip(zip_path);
+        ASSERT_TRUE(zip.add_file("original.txt", "content").has_value());
+        ASSERT_TRUE(zip.close().has_value());
+    }
+
+    ZipFile zip(zip_path);
+    ASSERT_TRUE(zip.load_entry("original.txt").has_value());
+    ASSERT_TRUE(zip.rename_entry("renamed.txt").has_value());
+
+    ASSERT_TRUE(zip.unchange_entry().has_value());
+
+    EXPECT_EQ(zip.entry_name(), "original.txt");
+}
+
+TEST_F(TestZipFile, test_zip_remove_entry_after_a_rename_keeps_the_original_name)
+{
+    const TmpDir tmp_dir;
+    const std::string zip_path = fs::combine(tmp_dir.path(), "names.zip");
+    {
+        ZipFile zip(zip_path);
+        ASSERT_TRUE(zip.add_file("original.txt", "content").has_value());
+        ASSERT_TRUE(zip.close().has_value());
+    }
+
+    ZipFile zip(zip_path);
+    ASSERT_TRUE(zip.load_entry("original.txt").has_value());
+    ASSERT_TRUE(zip.rename_entry("renamed.txt").has_value());
+
+    ASSERT_TRUE(zip.remove_entry().has_value());
+
+    EXPECT_EQ(zip.entry_name(), "original.txt");
+}
+
+TEST_F(TestZipFile, test_zip_dump_entry_stops_past_a_false_size)
+{
+    const TmpDir tmp_dir;
+    const std::string zip_path = fs::combine(tmp_dir.path(), "bomb.zip");
+    const std::string content(100000, 'a');
+    {
+        ZipFile zip(zip_path);
+        ASSERT_TRUE(zip.add_file("a.txt", content).has_value());
+        ASSERT_TRUE(zip.close().has_value());
+    }
+    // 100000 then 10, little endian: the uncompressed size of both headers
+    const std::string archive = fs::read_all(zip_path, true).value_or("");
+    const std::string forged = str::replace(archive,
+                                            std::string("\xa0\x86\x01\x00", 4),
+                                            std::string("\x0a\x00\x00\x00", 4));
+    ASSERT_NE(forged, archive);
+    ASSERT_TRUE(fs::write_binary(zip_path, forged).has_value());
+
+    ZipFile zip(zip_path, true);
+    ASSERT_TRUE(zip.load_entry("a.txt").has_value());
+    ASSERT_EQ(zip.current_entry().size, 10U);
+
+    const auto dumped = zip.dump_entry_to_fs(fs::combine(tmp_dir.path(), "out.txt"), "", 5000);
+
+    ASSERT_FALSE(dumped.has_value());
+    EXPECT_EQ(dumped.error().message, "entry 'a.txt' exceeds 5000 bytes");
+}
+
+TEST_F(TestZipFile, test_zip_dump_entry_reports_a_full_device)
+{
+    if constexpr (!build::is_linux)
+        GTEST_SKIP() << "/dev/full is linux only";
+
+    const TmpDir tmp_dir;
+    ZipFile zip;
+    const std::string zip_path = fs::combine(tmp_dir.path(), "archive.zip");
+    ASSERT_TRUE(zip.open(zip_path).has_value());
+    ASSERT_TRUE(zip.add_file("a.txt", "content").has_value());
+    ASSERT_TRUE(zip.close().has_value());
+    ASSERT_TRUE(zip.open(zip_path, true).has_value());
+    ASSERT_TRUE(zip.load_entry("a.txt").has_value());
+
+    const auto dumped = zip.dump_entry_to_fs("/dev/full");
+
+    ASSERT_FALSE(dumped.has_value());
+    EXPECT_EQ(dumped.error().message, "could not close file: No space left on device");
 }
 
 TEST_F(TestZipFile, test_zip_dump_wrong_password_keeps_destination)
