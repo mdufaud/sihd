@@ -488,7 +488,7 @@ bool File::trylock()
 #if !defined(__SIHD_WINDOWS__)
     return ftrylockfile(_file_ptr) == 0;
 #else
-    _lock_file(_file_ptr);
+    // no CRT trylock on windows: answering false while taking the lock would deadlock the stream
     return false;
 #endif
 }

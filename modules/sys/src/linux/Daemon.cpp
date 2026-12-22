@@ -84,7 +84,7 @@ bool Daemon::run()
         SIHD_LOG(error, "Daemon: could not write pid file '{}'", _pid_file_path);
         _exit(4);
     }
-    umask(0);
+    ::umask(_umask);
     if (chdir(_working_dir_path.c_str()) < 0)
     {
         SIHD_LOG(error, "Daemon: chdir failed: {}", os::last_error_str());

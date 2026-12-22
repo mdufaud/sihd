@@ -6,6 +6,7 @@
 #include <sihd/sys/signal.hpp>
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/NamedFactory.hpp>
+#include <sihd/util/str.hpp>
 
 namespace sihd::sys
 {
@@ -19,6 +20,7 @@ SIHD_LOGGER;
 Daemon::Daemon(const std::string & name, Node *parent): Named(name, parent)
 {
     _signals_handled = false;
+    _umask = 0077;
 #if !defined(__SIHD_WINDOWS__)
     _working_dir_path = "/";
     _pid_file_path = fmt::format("/var/lock/{}_daemon.lock", this->name());
@@ -29,6 +31,7 @@ Daemon::Daemon(const std::string & name, Node *parent): Named(name, parent)
     this->add_conf("group", static_cast<bool (Daemon::*)(const std::string &)>(&Daemon::set_group));
     this->add_conf("pid_file", &Daemon::set_pid_file_path);
     this->add_conf("working_dir", &Daemon::set_working_dir_path);
+    this->add_conf("umask", static_cast<bool (Daemon::*)(const std::string &)>(&Daemon::set_umask));
 }
 
 Daemon::~Daemon()
@@ -69,6 +72,36 @@ bool Daemon::_set_group(const user::GroupId & group_id)
     _group = group_id;
     _group_explicit = true;
     return true;
+}
+
+bool Daemon::set_umask(mode_t mask)
+{
+    constexpr mode_t max_mask = 0777;
+    if constexpr (!Daemon::supported)
+    {
+        SIHD_LOG(error, "Daemon: umask is not supported on this platform");
+        return false;
+    }
+    if (mask > max_mask)
+    {
+        SIHD_LOG(error, "Daemon: umask {:#o} is over {:#o}", mask, max_mask);
+        return false;
+    }
+    _umask = mask;
+    return true;
+}
+
+bool Daemon::set_umask(const std::string & octal_mask)
+{
+    constexpr uint16_t octal_base = 8;
+    const auto mask = str::convert_from_string<mode_t>(octal_mask, octal_base);
+    // the conversion stops at the first digit outside the base: "0999" would read as 0
+    if (!mask || octal_mask.find_first_not_of("01234567") != std::string::npos)
+    {
+        SIHD_LOG(error, "Daemon: umask '{}' is not octal", octal_mask);
+        return false;
+    }
+    return this->set_umask(*mask);
 }
 
 bool Daemon::set_pid_file_path(std::string_view path)

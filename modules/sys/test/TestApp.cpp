@@ -502,6 +502,26 @@ TEST_F(TestApp, test_daemon_keys)
     (void)fs::remove_file(path);
 }
 
+TEST_F(TestApp, test_daemon_umask)
+{
+    if constexpr (!sihd::sys::Daemon::supported)
+        GTEST_SKIP() << "no daemon on this platform";
+
+    std::string path = tmp_path("daemon_umask.json");
+    Defer remove_conf([&] { (void)fs::remove_file(path); });
+
+    ASSERT_TRUE(fs::write(path, R"({"sihd": {"daemon": {"umask": "0027"}}})").has_value());
+    sihd::sys::App app({.name = "daemon-umask", .setup_logging = false});
+    app.root().add_command("run", "run").on_run([] {});
+    ASSERT_EQ(run_app(app, {"--conf", path, "run"}), 0);
+    EXPECT_EQ(app.daemon().umask(), 0027u);
+
+    ASSERT_TRUE(fs::write(path, R"({"sihd": {"daemon": {"umask": "rwx"}}})").has_value());
+    sihd::sys::App refused({.name = "daemon-umask-refused", .setup_logging = false});
+    refused.root().add_command("run", "run").on_run([] {});
+    EXPECT_NE(run_app(refused, {"--conf", path, "run"}), 0);
+}
+
 TEST_F(TestApp, test_daemon_unknown_user)
 {
     std::string path = tmp_path("baduser.json");

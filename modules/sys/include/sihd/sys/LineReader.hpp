@@ -18,6 +18,8 @@ class LineReader: public sihd::util::IReader
                 size_t line_buffsize = 512;
                 bool delimiter_in_line = false;
                 int delimiter = '\n';
+                // 0 means unbounded
+                size_t max_line_buffsize = 0;
 
                 static LineReaderOptions none() { return LineReaderOptions {}; }
         };
@@ -34,6 +36,7 @@ class LineReader: public sihd::util::IReader
 
         bool set_read_buffsize(size_t buffsize);
         bool set_line_buffsize(size_t buffsize);
+        bool set_max_line_buffsize(size_t buffsize);
         bool set_delimiter_in_line(bool active);
         bool set_delimiter(int c);
 
@@ -43,7 +46,7 @@ class LineReader: public sihd::util::IReader
         bool is_open() const;
         bool close();
 
-        // false means end of read, an error means the read failed
+        // false means end of read, an error means the read failed: after overflow, the next read is the next line
         sihd::util::Result<bool> read_next();
         bool get_read_data(sihd::util::ArrCharView & view) const;
 
@@ -66,6 +69,8 @@ class LineReader: public sihd::util::IReader
         sihd::util::ArrChar _read_buff;
 
         size_t _line_buff_size;
+        size_t _max_line_buffsize;
+        bool _skip_line;
 
         size_t _line_size;
         sihd::util::ArrChar _line_buff;

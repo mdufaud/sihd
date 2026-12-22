@@ -1,6 +1,7 @@
 #include <fcntl.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <sihd/sys/SharedMemory.hpp>
@@ -72,6 +73,21 @@ Result<Shm> shm_attach(const std::string & id, size_t size, mode_t mode, int shm
     auto shm = __open(id, mode, shm_flags);
     if (!shm)
         return shm;
+
+    // mmap beyond the real segment size succeeds then SIGBUS on access: validate against fstat
+    struct stat sb;
+    if (fstat(shm->fd, &sb) == -1)
+    {
+        auto error = Error::from_errno("could not fstat shared memory '{}'", id);
+        close(shm->fd);
+        return std::unexpected(std::move(error));
+    }
+    if ((size_t)sb.st_size < size)
+    {
+        close(shm->fd);
+        return std::unexpected(
+            Error(invalid_argument, "shared memory '{}' holds {} bytes, cannot attach {} bytes", id, sb.st_size, size));
+    }
 
     auto mapped = __mmap(*shm, size, mmap_flags);
     if (!mapped)

@@ -397,4 +397,34 @@ TEST_F(TestLineReader, test_linereader_fast_read_stdin)
 }
 #endif
 
+TEST_F(TestLineReader, test_linereader_refuses_a_line_over_the_limit)
+{
+    LineReader::LineReaderOptions options;
+    options.max_line_buffsize = 100;
+    options.read_buffsize = 64;
+
+    std::string path = fs::combine(_tmp_dir.path(), "too_long.txt");
+    EXPECT_TRUE(fs::write(path, std::string(200, 'a') + "\nnext\n").has_value());
+
+    LineReader reader(path, options);
+    ArrCharView view;
+
+    auto read = reader.read_next();
+    ASSERT_FALSE(read.has_value());
+    EXPECT_EQ(read.error().code, ErrorCode::overflow);
+
+    EXPECT_TRUE(read_next_ok(reader));
+    EXPECT_TRUE(reader.get_read_data(view));
+    EXPECT_EQ(view.cpp_str(), "next");
+    EXPECT_FALSE(reader.read_next().value_or(true));
+
+    std::string ok_path = fs::combine(_tmp_dir.path(), "ok.txt");
+    EXPECT_TRUE(fs::write(ok_path, std::string(50, 'b') + "\n").has_value());
+
+    LineReader ok_reader(ok_path, options);
+    EXPECT_TRUE(read_next_ok(ok_reader));
+    EXPECT_TRUE(ok_reader.get_read_data(view));
+    EXPECT_EQ(view.size(), 50u);
+}
+
 } // namespace test

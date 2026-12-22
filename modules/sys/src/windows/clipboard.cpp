@@ -127,18 +127,23 @@ std::optional<std::string> uri_list_from_hdrop(HANDLE object)
         return std::nullopt;
     Defer defer_unlock([&object] { GlobalUnlock(object); });
 
-    if (drop->pFiles < sizeof(DROPFILES))
+    // a forged CF_HDROP may point pFiles past the allocation and omit the NUL terminators
+    const size_t allocation_size = GlobalSize(object);
+    if (drop->pFiles < sizeof(DROPFILES) || drop->pFiles + 2 * sizeof(WCHAR) > allocation_size)
         return std::nullopt;
 
     const char *base = reinterpret_cast<const char *>(drop) + drop->pFiles;
+    const char *base_end = reinterpret_cast<const char *>(drop) + allocation_size;
     std::string out;
     if (drop->fWide)
     {
         const WCHAR *cursor = reinterpret_cast<const WCHAR *>(base);
-        while (*cursor != L'\0')
+        const WCHAR *cursor_end = cursor + (base_end - base) / sizeof(WCHAR);
+        while (cursor < cursor_end && *cursor != L'\0')
         {
-            const std::wstring wide(cursor);
-            cursor += wide.size() + 1;
+            const size_t length = wcsnlen(cursor, cursor_end - cursor);
+            const std::wstring wide(cursor, length);
+            cursor += length + 1;
 
             const int size = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, nullptr, 0, nullptr, nullptr);
             if (size <= 0)
@@ -151,10 +156,11 @@ std::optional<std::string> uri_list_from_hdrop(HANDLE object)
     else
     {
         const char *cursor = base;
-        while (*cursor != '\0')
+        while (cursor < base_end && *cursor != '\0')
         {
-            const std::string ansi(cursor);
-            cursor += ansi.size() + 1;
+            const size_t length = strnlen(cursor, base_end - cursor);
+            const std::string ansi(cursor, length);
+            cursor += length + 1;
 
             // Legacy single-byte paths: go through utf-16 to get utf-8.
             const int wide_size = MultiByteToWideChar(CP_ACP, 0, ansi.c_str(), -1, nullptr, 0);

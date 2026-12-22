@@ -41,6 +41,7 @@
 #include <sihd/util/container.hpp>
 #include <sihd/util/str.hpp>
 
+#include "internal/child_stderr.hpp"
 #include "internal/environment.hpp"
 
 namespace sihd::sys
@@ -535,17 +536,28 @@ Process & Process::stdin_from(const std::string & input)
 
 Process & Process::stdin_from(FileDescType fd)
 {
-    _impl->pipe.std_in.fd_read = fd;
+    this->_check_stdin_replaceable();
+    std::lock_guard lock(_impl->stdin_mutex);
+    StdFdWrapper & std_in = _impl->pipe.std_in;
+    // the replaced pipe would leak its child end and swallow the pending input
+    safe_close(std_in.fd_read);
+    safe_close(std_in.fd_write);
+    std_in.pending.clear();
+    std_in.fd_read = fd;
     return *this;
 }
 
 bool Process::stdin_from_file(const std::string & path)
 {
-    _impl->pipe.std_in.fd_read = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    const bool success = _impl->pipe.std_in.fd_read >= 0;
-    if (!success)
+    this->_check_stdin_replaceable();
+    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+    {
         SIHD_LOG(error, "Process: could not open file input: {}", path);
-    return success;
+        return false;
+    }
+    this->stdin_from(fd);
+    return true;
 }
 
 Process & Process::stdout_close()
@@ -637,13 +649,13 @@ Result<void> Process::_do_fork(const std::vector<const char *> & argv)
         {
             if (chroot(_chroot.c_str()) != 0)
             {
-                SIHD_LOG(error, "Process: chroot failed: {}", os::last_error_str());
+                internal::child_write_stderr_errno("Process: chroot failed", errno);
                 _exit(2);
             }
             // a cwd kept outside the new root reaches the real filesystem through ..
             if (!fs::chdir("/"))
             {
-                SIHD_LOG(error, "Process: chdir to the new root failed: {}", os::last_error_str());
+                internal::child_write_stderr_errno("Process: chdir to the new root failed", errno);
                 _exit(2);
             }
         }
@@ -652,7 +664,7 @@ Result<void> Process::_do_fork(const std::vector<const char *> & argv)
         {
             if (!fs::chdir(_chdir.c_str()))
             {
-                SIHD_LOG(error, "Process: chdir failed: {}", os::last_error_str());
+                internal::child_write_stderr_errno("Process: chdir failed", errno);
                 _exit(3);
             }
         }
@@ -685,12 +697,14 @@ Result<void> Process::_do_fork(const std::vector<const char *> & argv)
             // never let an exception unwind here: the child would run the parent's code as a second copy
             try
             {
-                SIHD_UNEXPECTED_LOG(internal::apply(_env));
+                if (auto applied = internal::apply(_env); !applied)
+                    internal::child_write_stderr("Process: failed to apply environment: " + applied.error().message
+                                                 + "\n");
                 status = _fun_to_execute();
             }
             catch (...)
             {
-                SIHD_LOG(error, "Process: child function threw an exception");
+                internal::child_write_stderr("Process: child function threw an exception\n");
                 status = failure_return_code;
             }
         }
@@ -891,11 +905,13 @@ bool Process::terminate()
         _impl->pipe.std_in.pending.clear();
         safe_close(_impl->pipe.std_in.fd_write);
     }
-    safe_close(_impl->pipe.std_out.fd_read);
-    safe_close(_impl->pipe.std_err.fd_read);
 
+    // stop the poller before closing the read ends: its thread may sit inside the fd handlers
     _poll.stop();
     _poll.clear_fds();
+
+    safe_close(_impl->pipe.std_out.fd_read);
+    safe_close(_impl->pipe.std_err.fd_read);
 
     int tries = 3;
     while (this->is_process_running() && tries > 0)

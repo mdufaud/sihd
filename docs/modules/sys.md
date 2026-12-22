@@ -14,12 +14,12 @@ The `sys` module wraps operating-system facilities behind typed C++ APIs: files 
 
 ### Files and filesystem
 
-- `File`: buffered wrapper over a `FILE *` or a file descriptor, with `open`, `read`, `write`, `read_line`, `seek`, `tell`, `flush`, `set_buffer_size` and `lock`/`trylock`. `open(path, mode)` takes a fopen mode; `open(path, OpenOptions)` (`read`, `write`, `create`, `truncate`, `exclusive`, `append`, `permissions` of a created file) also creates without truncating or refuses an existing file (`already_exists`); truncate or append without write, exclusive without create, or neither read nor write is `invalid_argument`. A refused open (`open`, `open_fd`, `open_tmp`, `open_tmpfile`) keeps the file already open. A closed `File` refuses reads, writes, seeks, `tell` and `flush` with `not_initialized`; `eof` is true and the locks do nothing.
-- `LineReader`: buffered line reader over a `File` or a path: `open`, `read_next`, `get_read_data`. `fast_read_line` reads one line from a `FILE *` (default `stdin`).
+- `File`: buffered wrapper over a `FILE *` or a file descriptor, with `open`, `read`, `write`, `read_line`, `seek`, `tell`, `flush`, `set_buffer_size` and `lock`/`trylock`. `open(path, mode)` takes a fopen mode; `open(path, OpenOptions)` (`read`, `write`, `create`, `truncate`, `exclusive`, `append`, `permissions` of a created file) also creates without truncating or refuses an existing file (`already_exists`); truncate or append without write, exclusive without create, or neither read nor write is `invalid_argument`. A refused open (`open`, `open_fd`, `open_tmp`, `open_tmpfile`) keeps the file already open. A closed `File` refuses reads, writes, seeks, `tell` and `flush` with `not_initialized`; `eof` is true and the locks do nothing. `trylock` is always false on Windows.
+- `LineReader`: buffered line reader over a `File` or a path: `open`, `read_next`, `get_read_data`. `LineReaderOptions::max_line_buffsize` bounds a line (0, the default, is unbounded): a longer one is `overflow`, the next read returns the line after it. `fast_read_line` reads one line from a `FILE *` (default `stdin`).
 - `FileMutex`: inter-process lock on a file: `lock`, `try_lock`, `try_lock_for`, `lock_shared`, `unlock`.
 - `MappedFile`: memory-mapped file: `create`, `open_read_only`, `open_read_write`, `data`, `size`, `sync`, `clear`.
 - `TmpDir`: temporary directory removed on destruction; `path()`.
-- `PathManager`: ordered search path list, safe to share between threads: `push_front`, `push_back`, `find`, `find_all`, `remove`.
+- `PathManager`: ordered search path list, safe to share between threads: `push_front`, `push_back`, `find`, `find_all`, `remove`. An absolute search or one leaving the directory by `..` finds nothing, links are followed.
 - `fs` (namespace): path helpers (`combine`, `parent`, `filename`, `extension`, `normalize`, `realpath`, `jail`); queries (`exists`, `is_file`, `is_dir`, `is_symlink`, `file_size`, `times`, `free_space`, `total_space`, `mounts`, `mount_type`, `storage_medium`); permissions (`permission_get`, `permission_set`, `permission_add`, `permission_rm`, `permission_to_str`); operations (`make_directories`, `remove_directories`, `copy_file` with progress callback (copied beside the destination then renamed over it: a failed or cancelled copy keeps the old destination, a link destination is followed, a hard link to the old destination keeps the old content), `rename`, `truncate`, `make_file_link`, `make_dir_link`, `make_hard_link`, `read_link`, `chdir`); content (`read_all`, `read`, `read_line`, `read_lines`, `write` and `write_binary` with append); listing (`children`, `recursive_children`: a directory ends with a separator, on a file system without entry types too; links are not followed).
 
 ### File watching
@@ -32,21 +32,21 @@ The `sys` module wraps operating-system facilities behind typed C++ APIs: files 
 
 - `Process`: spawns a child from an argument list or a function and manages it: `execute`, `wait_exit`, `wait_any`, `has_exited`, `return_code`, `kill`, `terminate`. A child never inherits the pipes of another `Process`, and a failed `execute` closes the child side of its pipes.
   - Redirections: `stdin_from`, `stdout_to` and `stderr_to` (string, callback, fd or another `Process`), `*_close`, `stdout_to_file`, `stderr_to_file`. `can_read_pipes` stays true while a captured output pipe has not reached its end of file or input is queued. `terminate` drains up to a full pipe of pending output before closing.
-  - Stdin: `stdin_from(string)` queues input before or after `execute`: it is written as the child reads it, pumped by `read_pipes` or the service loop, never blocking the caller; `stdin_close` on a running child sends the end of file once the queued input is written; input queued after the child stdin is closed is dropped.
+  - Stdin: `stdin_from(string)` queues input before or after `execute`: it is written as the child reads it, pumped by `read_pipes` or the service loop, never blocking the caller; `stdin_close` on a running child sends the end of file once the queued input is written; input queued after the child stdin is closed is dropped. `stdin_from(fd)` and `stdin_from_file` replace the whole stdin, so they throw `std::logic_error` on a running process (a `Process` given to `stdout_to` or `stderr_to` included): set them before `execute`.
   - Environment: `env_set`, `env_get`, `env_rm`, `env_load`, `env_clear`.
   - Execution settings: `set_chdir`, `set_nice`, `set_scheduler`, `set_affinity`.
   - POSIX-only: `set_chroot`, `set_force_fork`, `wait_stop`, `wait_continue` and the signal-exit queries. `set_chroot` always forks and starts the child at the new root.
 - `proc::execute`: runs a command asynchronously and returns `std::future<int>`. Configured by `proc::Options` (timeout, stdin, stdout and stderr callbacks, environment, nice, scheduler, affinity). Not available on Emscripten (`proc::supported`).
 - `Environment`: environment variable set used by `Process`: `from_current`, `load`, `set`, `get`, `rm`, `clear`, `expand`.
 - `program`: `path()` of the running executable and `find_symbol` in the loaded binaries.
-- `ProcessInfo`: inspects one process by pid or name: `pids`, `get_all_process_from_name` (regex), `name`, `cmd_line`, `exe_path`, `cwd`, `env`, `creation_time`, `metrics`, `write_into_stdin` (refused when that stdin is a regular file).
+- `ProcessInfo`: inspects one process by pid or name: `pids`, `get_all_process_from_name` (regex), `name`, `cmd_line`, `exe_path`, `cwd`, `env`, `creation_time`, `metrics`, `write_into_stdin` (refused when that stdin is a regular file, always refused on Windows).
 - `ProcessMonitor`: observable periodic sampler of matching processes: `set_frequency`, `set_name_filter`, `start`, `stop`, `samples`, `sample(pid)`.
 - `sched` (namespace): per-process nice value, scheduling policy and priority, and CPU affinity: `nice`, `set_nice`, `scheduler`, `set_scheduler`, `scheduler_priority`, `affinity`, `set_affinity`.
 
 ### Applications and daemons
 
 - `App`: CLI application built on `util::CliApp`. Maps signals to actions (`SigAction`: `stop`, `ignore`, `reload`, `callback`), exposes `daemon()` and `on_signal`. A `daemon.user` or `daemon.group` conf that does not resolve fails the app: both are resolved before either is set, so a refused one leaves the daemon as it was.
-- `Daemon`: runs the process as a daemon with user, group, pid file and working directory: `set_user`, `set_group`, `set_pid_file_path`, `set_working_dir_path`, `run`. Not available on Windows.
+- `Daemon`: runs the process as a daemon with user, group, pid file and working directory: `set_user`, `set_group`, `set_pid_file_path`, `set_working_dir_path`, `set_umask` (0077 by default: the daemon creates owner-only files; the `umask` conf is octal text, `"0027"`), `run`. Not available on Windows.
 - `CrashHandler`: installs a handler for fatal signals that writes a backtrace to `Options::dump_path`: `install`, `uninstall`, `is_installed`.
 
 ### Signals
@@ -59,7 +59,7 @@ The `sys` module wraps operating-system facilities behind typed C++ APIs: files 
 
 ### Inter-process communication and I/O
 
-- `SharedMemory`: named shared memory segment: `create`, `attach`, `attach_read_only`, `data`, `size`, `clear`.
+- `SharedMemory`: named shared memory segment: `create` (an existing name is `already_exists`), `attach`, `attach_read_only` (more than the segment holds is `invalid_argument`; Windows compares with the size rounded up to a page), `data`, `size`, `clear`.
 - `Semaphore`: named cross-process semaphore: `create`, `attach`, `wait`, `try_wait`, `wait_for`, `post`, `value`. Not available on Android or Apple.
 - `MessageQueue`: named queue of byte messages with priorities: `create`, `open`, `send`, `try_send`, `timed_send`, `receive`, `try_receive`, `timed_receive`, `set_nonblocking`. Not available on Android or Apple.
 - `MemLock`: RAII page lock for a memory range (wraps `os::mem_lock`).
@@ -131,7 +131,7 @@ Every header in `sihd/sys/linux/` raises a compile error on other platforms.
 Every header in `sihd/sys/windows/` raises a compile error on other platforms.
 
 - `windows_::registry`: `Key` opens or creates a key under a `Hive` and reads and writes typed values (`string`, `strings`, `u32`, `u64`, `binary` and the matching `set_*`), with `subkeys`, `value_names`, `remove_value`. `registry::remove` deletes a key.
-- `windows_::scm`: service control: `Service` with `open`, `create`, `start`, `stop`, `status`, `set_start_type`, `remove`.
+- `windows_::scm`: service control: `Service` with `open`, `create` (a path with a space must be quoted, else `invalid_argument`), `start`, `stop`, `status`, `set_start_type`, `remove`.
 - `windows_::Job`: job object: `create`, `set_limits` (process and job memory, per-process CPU time, kill on close), `assign`, `terminate`, `accounting`, `wait_event`.
 - `windows_::ComInit`: RAII COM initialization, apartment or multithreaded.
 - `windows_::uac::relaunch_elevated`: restarts the executable elevated with the given arguments.

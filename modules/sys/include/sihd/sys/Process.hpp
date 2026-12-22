@@ -91,6 +91,7 @@ class Process: public sihd::util::IHandler<Poll *>,
         Process & stdin_close();
         // queued before or after execute(), written as the child reads: read_pipes() or the service loop pumps it
         Process & stdin_from(const std::string & input);
+        // both replace the whole stdin: std::logic_error on a running process, the caller keeps its fd
         bool stdin_from_file(const std::string & path);
         Process & stdin_from(FileDescType fd);
         Process & stdin_close_after_exec(bool activate);
@@ -194,6 +195,7 @@ class Process: public sihd::util::IHandler<Poll *>,
         sihd::util::Result<void> _do_child_process(const std::vector<const char *> & argv);
 
         void _apply_child_policy();
+        void _check_stdin_replaceable() const;
 
         std::atomic<bool> _started;
         std::atomic<bool> _executing;

@@ -17,7 +17,7 @@ using namespace sihd::sys;
 namespace
 {
 
-// recursive_children reports directories with a trailing separator on posix and none on windows
+// recursive_children reports directories with a trailing separator, std::filesystem none
 std::filesystem::path normalized_path(std::string path)
 {
     while (path.size() > 1 && (path.back() == '/' || path.back() == '\\'))

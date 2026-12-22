@@ -229,15 +229,19 @@ Result<std::string> make_tmp_directory(const std::string & prefix)
     }
     // like mkdtemp on unix: the random characters are appended to the prefix path
     const std::string base = prefix.empty() ? ensure_separation(tmp_path.string()) : prefix;
-    Result<void> made = std::unexpected(Error(io_error, "no directory created"));
     for (int attempt = 0; attempt < 8; ++attempt)
     {
         const std::string path = base + str::generate_random_printable(8);
-        made = make_directory(path);
-        if (made)
-            return path;
+        // make_directory reports success on an existing path: only a fresh _mkdir owns it
+        if (_mkdir(path.c_str()) != 0)
+        {
+            if (errno != EEXIST)
+                return std::unexpected(Error::from_errno("could not make directory '{}'", path));
+            continue;
+        }
+        return path;
     }
-    return std::unexpected(std::move(made).error());
+    return std::unexpected(Error(io_error, "could not make a temporary directory in '{}'", base));
 }
 
 Result<void> make_directory(ZStringView path, unsigned int mode)
@@ -276,24 +280,45 @@ std::vector<std::string> children(const std::string & path)
     return ret;
 }
 
-std::vector<std::string> recursive_children(const std::string & path, uint32_t max_depth)
+namespace
 {
-    std::vector<std::string> ret;
+
+void get_recursive_children(const std::string & path,
+                            std::vector<std::string> & children,
+                            uint32_t current_depth,
+                            uint32_t max_depth)
+{
+    if (max_depth > 0 && current_depth >= max_depth)
+        return;
 
     std::error_code ec;
     const auto options = std::filesystem::directory_options::skip_permission_denied;
-    std::filesystem::recursive_directory_iterator it {path, options, ec};
-    std::filesystem::recursive_directory_iterator end;
+    std::filesystem::directory_iterator it {path, options, ec};
+    const std::filesystem::directory_iterator end;
 
     while (it != end)
     {
-        if (max_depth == 0 || (uint32_t)it.depth() < max_depth)
+        const std::string childpath = it->path().string();
+        if (it->is_directory(ec) && it->is_symlink(ec) == false)
         {
-            ret.push_back(it->path().string());
+            children.push_back(childpath + sep_str());
+            get_recursive_children(childpath, children, current_depth + 1, max_depth);
+        }
+        else
+        {
+            children.push_back(childpath);
         }
         it = it.increment(ec);
     }
+}
 
+} // namespace
+
+std::vector<std::string> recursive_children(const std::string & path, uint32_t max_depth)
+{
+    std::vector<std::string> ret;
+    uint32_t current_depth = 0;
+    get_recursive_children(path, ret, current_depth, max_depth);
     return ret;
 }
 
@@ -380,13 +405,34 @@ Result<void> rename(ZStringView from, ZStringView to)
 
 std::string realpath(ZStringView path)
 {
-    // POSIX realpath requires every component to exist; _fullpath is lexical: guard to keep the contract
+    // POSIX realpath requires every component to exist and resolves symlinks: keep that contract
     if (!fs::exists(path))
         return "";
-    char resolved[PATH_MAX];
-    if (_fullpath(resolved, path.c_str(), PATH_MAX) == nullptr)
+    HANDLE handle = CreateFileA(path.c_str(),
+                                // query access: metadata does not need read rights
+                                0,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                nullptr,
+                                OPEN_EXISTING,
+                                // backup semantics lets directories open too, the kernel resolves reparse points
+                                FILE_FLAG_BACKUP_SEMANTICS,
+                                nullptr);
+    if (handle == INVALID_HANDLE_VALUE)
         return "";
-    return std::string(resolved);
+    char resolved[PATH_MAX];
+    const DWORD len = GetFinalPathNameByHandleA(handle, resolved, PATH_MAX, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    CloseHandle(handle);
+    if (len == 0 || len >= PATH_MAX)
+        return "";
+    // the answer carries a \\?\ device prefix, the callers compare plain drive-letter or \\server paths
+    std::string ret = resolved;
+    constexpr std::string_view unc_prefix = "\\\\?\\UNC\\";
+    constexpr std::string_view device_prefix = "\\\\?\\";
+    if (ret.starts_with(unc_prefix))
+        ret.replace(0, unc_prefix.size(), "\\\\");
+    else if (ret.starts_with(device_prefix))
+        ret.erase(0, device_prefix.size());
+    return ret;
 }
 
 Result<void> chdir(ZStringView path)

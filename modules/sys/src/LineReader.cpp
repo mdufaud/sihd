@@ -15,6 +15,8 @@ SIHD_LOGGER;
 LineReader::LineReader(const LineReaderOptions & options):
     _read_buff_size(options.read_buffsize),
     _line_buff_size(options.line_buffsize),
+    _max_line_buffsize(options.max_line_buffsize),
+    _skip_line(false),
     _line_size(0),
     _last_read_index(0),
     _read_size(0),
@@ -91,6 +93,12 @@ bool LineReader::set_line_buffsize(size_t buff)
     return true;
 }
 
+bool LineReader::set_max_line_buffsize(size_t buff)
+{
+    _max_line_buffsize = buff;
+    return true;
+}
+
 Result<void> LineReader::open(const std::string & path)
 {
     if (this->_init() == false)
@@ -137,10 +145,22 @@ Result<bool> LineReader::read_next()
             const char *read_at = _read_buff.data() + _last_read_index;
             const char *match = static_cast<const char *>(memchr(read_at, _delimiter, _read_size - _last_read_index));
 
+            if (_skip_line)
+            {
+                _skip_line = match == nullptr;
+                _last_read_index = _skip_line ? _read_size : match - _read_buff.data() + 1;
+                continue;
+            }
+
             if (match != nullptr)
                 copy_len = (match - read_at) + static_cast<size_t>(_put_delimiter_in_line);
             else
                 copy_len = _read_size - _last_read_index;
+            if (_max_line_buffsize != 0 && fill_idx + copy_len > _max_line_buffsize)
+            {
+                _skip_line = true;
+                return std::unexpected(Error(overflow, "line exceeds the limit of {} bytes", _max_line_buffsize));
+            }
             if ((fill_idx + copy_len) >= _line_buff_size)
             {
                 if (this->_reallocate_line(fill_idx + copy_len) == false)
@@ -184,6 +204,7 @@ void LineReader::_reset()
     _last_read_index = 0;
     _read_size = 0;
     _line_size = 0;
+    _skip_line = false;
     if (_read_buff.data() != nullptr)
         _read_buff.data()[0] = 0;
     if (_line_buff.data() != nullptr)

@@ -212,6 +212,8 @@ ProcessInfo::ProcessInfo(const ProcessInfo & process_info)
     _impl = std::make_unique<Impl>(*process_info._impl);
 }
 
+ProcessInfo::ProcessInfo(ProcessInfo && process_info) noexcept = default;
+
 ProcessInfo::~ProcessInfo() = default;
 
 bool ProcessInfo::is_alive() const

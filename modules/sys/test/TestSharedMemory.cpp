@@ -73,4 +73,30 @@ TEST_F(TestSharedMemory, test_sharedmemory_failed_create_leaves_no_object)
     EXPECT_TRUE(created.create("/sihd_failed_create", sizeof(shmbuf)).has_value());
 }
 
+TEST_F(TestSharedMemory, test_sharedmemory_attach_refuses_a_larger_size)
+{
+    SharedMemory creator;
+    ASSERT_TRUE(creator.create("/sihd_attach_size", 16));
+
+    SharedMemory reader;
+    auto attached = reader.attach("/sihd_attach_size", 1024 * 1024);
+    ASSERT_FALSE(attached.has_value());
+    EXPECT_EQ(attached.error().code, ErrorCode::invalid_argument);
+
+    SharedMemory exact;
+    ASSERT_TRUE(exact.attach("/sihd_attach_size", 16));
+    EXPECT_NE(exact.data(), nullptr);
+}
+
+TEST_F(TestSharedMemory, test_sharedmemory_create_refuses_an_existing_id)
+{
+    SharedMemory first;
+    ASSERT_TRUE(first.create("/sihd_create_twice", 16));
+
+    SharedMemory second;
+    auto created = second.create("/sihd_create_twice", 16);
+    ASSERT_FALSE(created.has_value());
+    EXPECT_EQ(created.error().code, ErrorCode::already_exists);
+}
+
 } // namespace test

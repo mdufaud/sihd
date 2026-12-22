@@ -324,6 +324,9 @@ std::string normalize(std::string_view path)
     std::string ret = fmt::format("{}", fmt::join(lst, separator));
     if (start_with_slash)
         ret.insert(0, 1, g_separator_char);
+    // "\\\\server\\share" is a network root on windows, not a doubled separator
+    if (build::is_windows && start_with_slash && path.size() > 2 && path.starts_with("\\\\") && path[2] != '\\')
+        ret.insert(0, 1, g_separator_char);
     return ret;
 }
 

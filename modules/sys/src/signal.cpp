@@ -51,6 +51,15 @@ void _check_exit_config(int sig)
     if (!do_exit)
         return;
 
+    if (g_exit_config.log_signal)
+    {
+        // signal context: write(2) only, no formatting
+        std::array<char, 10> buf = {'s', 'i', 'g', 'n', 'a', 'l', ' ', '0', '0', '\n'};
+        buf[7] = static_cast<char>('0' + (sig / 10) % 10);
+        buf[8] = static_cast<char>('0' + sig % 10);
+        [[maybe_unused]] const auto written = ::write(STDERR_FILENO, buf.data(), buf.size());
+    }
+
 #if !defined(__SIHD_EMSCRIPTEN__)
     if (g_exit_config.exit_with_sig_number)
         _exit(sig); // signal safe but won't execute atexit

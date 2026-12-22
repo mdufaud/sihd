@@ -2,11 +2,13 @@
 
 #include <array>
 #include <cstring>
+#include <string_view>
 #include <utility>
 
 #include <sihd/sys/windows/scm.hpp>
 #include <sihd/util/Clocks.hpp>
 #include <sihd/util/Defer.hpp>
+#include <sihd/util/str.hpp>
 
 #include "internal/wait.hpp"
 #include "internal/win_error.hpp"
@@ -24,6 +26,16 @@ namespace
 
 constexpr DWORD control_access = SERVICE_QUERY_STATUS | SERVICE_START | SERVICE_STOP | SERVICE_CHANGE_CONFIG | DELETE;
 constexpr DWORD settled_states = SERVICE_NOTIFY_STOPPED | SERVICE_NOTIFY_RUNNING | SERVICE_NOTIFY_PAUSED;
+
+// the SCM tries an unquoted path at each space until a file exists: only a space inside the executable is a hijack
+bool unquoted_executable_has_space(std::string_view bin_path)
+{
+    if (bin_path.starts_with('"'))
+        return false;
+    const size_t exe = str::to_lower_copy(bin_path).find(".exe");
+    const std::string_view executable = exe == std::string::npos ? bin_path : bin_path.substr(0, exe);
+    return executable.find(' ') != std::string_view::npos;
+}
 
 DWORD native_start_type(StartType start_type)
 {
@@ -187,6 +199,11 @@ Result<void> Service::open(const std::string & name, bool control)
 
 Result<void> Service::create(const std::string & name, const std::string & bin_path, StartType start_type)
 {
+    if (unquoted_executable_has_space(bin_path))
+    {
+        return std::unexpected(
+            Error(invalid_argument, "binary path '{}' contains spaces: quote it in bin_path", bin_path));
+    }
     this->close();
     SC_HANDLE manager = OpenSCManagerA(nullptr, nullptr, SC_MANAGER_CREATE_SERVICE);
     if (manager == nullptr)

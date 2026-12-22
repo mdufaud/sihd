@@ -135,7 +135,8 @@ std::string smb_string(const char *strings, const char *end, uint8_t index)
     {
         if (i == index)
             return std::string(strings, strnlen(strings, (size_t)(end - strings)));
-        strings += strlen(strings) + 1;
+        // a malformed table may omit the NUL: bound the walk to the table end
+        strings += strnlen(strings, (size_t)(end - strings)) + 1;
     }
     return "";
 }

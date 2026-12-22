@@ -45,23 +45,13 @@
 #  include <util.h>
 # endif
 
+# include "internal/child_stderr.hpp"
 # include "internal/environment.hpp"
 
 namespace sihd::sys
 {
 
 SIHD_LOGGER;
-
-namespace
-{
-
-// forked child: the logger may be locked by another thread of the parent
-void child_write_stderr(const std::string & message)
-{
-    [[maybe_unused]] const ssize_t written = ::write(STDERR_FILENO, message.data(), message.size());
-}
-
-} // namespace
 
 /**
  * @brief POSIX PTY implementation using forkpty().
@@ -128,6 +118,7 @@ class PosixPty: public Pty
 
 PosixPty::PosixPty():
     _shell("/bin/sh"),
+    _env(Environment::from_current()),
     _size {80, 24, 0, 0},
     _pid(-1),
     _master_fd(-1),
@@ -205,17 +196,17 @@ bool PosixPty::spawn()
         {
             if (chdir(_working_dir.c_str()) != 0)
             {
-                child_write_stderr(std::string("chdir failed: ") + strerror(errno) + "\n");
+                internal::child_write_stderr(std::string("chdir failed: ") + strerror(errno) + "\n");
             }
         }
 
         if (auto applied = internal::apply(_env); !applied)
-            child_write_stderr("failed to apply environment: " + applied.error().message + "\n");
+            internal::child_write_stderr("failed to apply environment: " + applied.error().message + "\n");
 
         if (env::get("TERM").has_value() == false)
         {
             if (auto term = env::set("TERM", "xterm-256color"); !term)
-                child_write_stderr("failed to set TERM: " + term.error().message + "\n");
+                internal::child_write_stderr("failed to set TERM: " + term.error().message + "\n");
         }
 
         std::vector<char *> argv;
@@ -231,7 +222,7 @@ bool PosixPty::spawn()
 
         execvp(_shell.c_str(), argv.data());
 
-        child_write_stderr("exec " + _shell + " failed: " + strerror(errno) + "\n");
+        internal::child_write_stderr("exec " + _shell + " failed: " + strerror(errno) + "\n");
         _exit(127); // Standard exit code for command not found
     }
 

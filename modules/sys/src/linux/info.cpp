@@ -71,7 +71,10 @@ std::optional<CpuTimes> parse_cpu_times(std::string_view line)
         const auto ticks = str::convert_from_string<uint64_t>(field);
         if (!ticks)
             return std::nullopt;
-        *value = *ticks * 1'000'000'000ull / (uint64_t)clk_tck;
+        // divide before multiplying: ticks * 1e9 overflows after a few years of cumulative time
+        const uint64_t seconds = *ticks / (uint64_t)clk_tck;
+        const uint64_t rest = *ticks % (uint64_t)clk_tck;
+        *value = seconds * 1'000'000'000ull + rest * 1'000'000'000ull / (uint64_t)clk_tck;
     }
     return times;
 }

@@ -120,6 +120,48 @@ TEST_F(TestPathManager, test_pathmanager_concurrent_push_and_find)
     EXPECT_EQ(path_manager.path_lst().size(), 200U);
 }
 
+TEST_F(TestPathManager, test_pathmanager_find_refuses_an_escaping_search)
+{
+    TmpDir tmp_dir;
+    ASSERT_TRUE(tmp_dir);
+
+    PathManager path_manager;
+    path_manager.push_back(tmp_dir.path());
+
+    EXPECT_TRUE(fs::write(fs::combine(tmp_dir.path(), "inside.txt"), "data").has_value());
+
+    EXPECT_EQ(path_manager.find("inside.txt"), fs::combine(tmp_dir.path(), "inside.txt"));
+
+    EXPECT_EQ(path_manager.find("/etc/passwd"), "");
+
+    EXPECT_EQ(path_manager.find("../inside.txt"), "");
+    EXPECT_EQ(path_manager.find("sub/../../inside.txt"), "");
+
+    path_manager.clear();
+    path_manager.push_back(".");
+    EXPECT_EQ(path_manager.find("../sys"), "");
+}
+
+TEST_F(TestPathManager, test_pathmanager_find_follows_a_link_out_of_the_directory)
+{
+    if constexpr (build::is_windows)
+        GTEST_SKIP() << "creating a link needs a privilege on windows";
+
+    TmpDir searched;
+    TmpDir elsewhere;
+    ASSERT_TRUE(searched);
+    ASSERT_TRUE(elsewhere);
+    const std::string target = fs::combine(elsewhere.path(), "tool");
+    const std::string link = fs::combine(searched.path(), "tool");
+    ASSERT_TRUE(fs::write(target, "data").has_value());
+    std::filesystem::create_symlink(target, link);
+
+    PathManager path_manager;
+    path_manager.push_back(searched.path());
+
+    EXPECT_EQ(path_manager.find("tool"), link);
+}
+
 TEST_F(TestPathManager, test_pathmanager_find_skips_unsearchable_directory)
 {
     if constexpr (build::is_windows)

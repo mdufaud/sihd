@@ -55,6 +55,7 @@ class ProcessInfo
         ProcessInfo(int pid);
         ProcessInfo(std::string_view name);
         ProcessInfo(const ProcessInfo & process_info);
+        ProcessInfo(ProcessInfo && process_info) noexcept;
         ~ProcessInfo();
 
         static std::vector<ProcessInfo> get_all_process_from_name(std::string_view regex);

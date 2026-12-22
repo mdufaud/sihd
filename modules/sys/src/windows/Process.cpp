@@ -530,29 +530,38 @@ Process & Process::stdin_from(const std::string & input)
 
 Process & Process::stdin_from(FileDescType fd)
 {
-    _impl->pipe.std_in.fd_read = fd;
+    this->_check_stdin_replaceable();
+    std::lock_guard lock(_impl->stdin_mutex);
+    StdFdWrapper & std_in = _impl->pipe.std_in;
+    // the replaced pipe would leak its child end and swallow the pending input
+    safe_close(std_in.fd_read);
+    safe_close(std_in.fd_write);
+    std_in.pending.clear();
+    std_in.fd_read = fd;
     return *this;
 }
 
 bool Process::stdin_from_file(const std::string & path)
 {
+    this->_check_stdin_replaceable();
     SECURITY_ATTRIBUTES sec_attr;
     sec_attr.nLength = sizeof(sec_attr);
     sec_attr.lpSecurityDescriptor = NULL;
     sec_attr.bInheritHandle = TRUE;
-    _impl->pipe.std_in.fd_read = CreateFile(path.c_str(),
-                                            GENERIC_READ,
-                                            FILE_SHARE_READ,
-                                            &sec_attr,
-                                            OPEN_EXISTING,
-                                            FILE_ATTRIBUTE_NORMAL,
-                                            NULL);
-    bool success = _impl->pipe.std_in.fd_read != INVALID_HANDLE_VALUE;
-    if (!success)
-        _impl->pipe.std_in.fd_read = nullptr;
-    if (!success)
+    HANDLE handle = CreateFile(path.c_str(),
+                               GENERIC_READ,
+                               FILE_SHARE_READ,
+                               &sec_attr,
+                               OPEN_EXISTING,
+                               FILE_ATTRIBUTE_NORMAL,
+                               NULL);
+    if (handle == INVALID_HANDLE_VALUE)
+    {
         SIHD_LOG(error, "Process: could not open file input: {}", path);
-    return success;
+        return false;
+    }
+    this->stdin_from(handle);
+    return true;
 }
 
 Process & Process::stdout_close()
@@ -818,11 +827,13 @@ bool Process::terminate()
         _impl->pipe.std_in.pending.clear();
         safe_close(_impl->pipe.std_in.fd_write);
     }
-    safe_close(_impl->pipe.std_out.fd_read);
-    safe_close(_impl->pipe.std_err.fd_read);
 
+    // stop the poller before closing the read ends: its thread may be reading them
     _poll.stop();
     _poll.clear_fds();
+
+    safe_close(_impl->pipe.std_out.fd_read);
+    safe_close(_impl->pipe.std_err.fd_read);
 
     int tries = 3;
     while (this->is_process_running() && tries > 0)

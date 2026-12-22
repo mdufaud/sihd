@@ -15,12 +15,15 @@
 #include <vector>
 #include <wayland-client.h>
 
+#include <fmt/format.h>
+
 #include <sihd/sys/Bitmap.hpp>
 #include <sihd/sys/fs.hpp>
 #include <sihd/sys/proc.hpp>
 #include <sihd/util/Defer.hpp>
 #include <sihd/util/Duration.hpp>
 #include <sihd/util/Logger.hpp>
+#include <sihd/util/str.hpp>
 #include <sihd/util/time.hpp>
 
 #include "../internal/deadline.hpp"
@@ -427,9 +430,17 @@ bool take_screen_native(Bitmap & bm, const std::string & output_name)
     return capture_output(conn, outputs.front().proxy, deadline, bm);
 }
 
+// unpredictable: a known name in the shared tmp dir invites symlink pre-placement
+std::string tmp_image_path(std::string_view extension)
+{
+    return fs::combine(fs::tmp_path(),
+                       fmt::format("sihd_screenshot_{}.{}", str::generate_random_printable(8), extension));
+}
+
 bool take_screen_binaries(Bitmap & bm, const std::string & output_name)
 {
-    const std::string tmp_dir = fs::tmp_path();
+    const std::string ppm_path = tmp_image_path("ppm");
+    const std::string bmp_path = tmp_image_path("bmp");
 
     std::vector<std::string> grim_args = {"grim", "-t", "ppm"};
     if (!output_name.empty())
@@ -437,15 +448,13 @@ bool take_screen_binaries(Bitmap & bm, const std::string & output_name)
         grim_args.emplace_back("-o");
         grim_args.emplace_back(output_name);
     }
-    grim_args.emplace_back(tmp_dir + "/sihd_screenshot.ppm");
+    grim_args.emplace_back(ppm_path);
 
     const std::vector<ToolCall> tools = {
         // grim (wlroots compositors): ppm output avoids an image decoder
-        {grim_args, tmp_dir + "/sihd_screenshot.ppm", true},
-        {{"spectacle", "-b", "-n", "-f", "-o", tmp_dir + "/sihd_screenshot.bmp"},
-         tmp_dir + "/sihd_screenshot.bmp",
-         false},
-        {{"gnome-screenshot", "-f", tmp_dir + "/sihd_screenshot.bmp"}, tmp_dir + "/sihd_screenshot.bmp", false},
+        {grim_args, ppm_path, true},
+        {{"spectacle", "-b", "-n", "-f", "-o", bmp_path}, bmp_path, false},
+        {{"gnome-screenshot", "-f", bmp_path}, bmp_path, false},
     };
 
     for (const ToolCall & tool : tools)
@@ -468,7 +477,7 @@ bool take_screen(Bitmap & bm, const std::string & output_name)
 bool take_focused(Bitmap & bm)
 {
     // spectacle -a and gnome-screenshot -w know the focused window: the protocols expose no geometry
-    const std::string bmp_path = fs::tmp_path() + "/sihd_screenshot.bmp";
+    const std::string bmp_path = tmp_image_path("bmp");
     const std::vector<ToolCall> tools = {
         {{"spectacle", "-b", "-n", "-a", "-o", bmp_path}, bmp_path, false},
         {{"gnome-screenshot", "-w", "-f", bmp_path}, bmp_path, false},

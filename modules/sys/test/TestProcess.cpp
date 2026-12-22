@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cstdlib>
+#include <stdexcept>
 #include <thread>
 
 #include <gtest/gtest.h>
@@ -868,6 +869,25 @@ TEST_F(TestProcess, test_process_stdin_closed_drops_input)
 
     EXPECT_FALSE(proc.can_read_pipes());
     EXPECT_TRUE(proc.terminate());
+}
+
+TEST_F(TestProcess, test_process_stdin_not_replaced_while_running)
+{
+    const std::string input_path = fs::combine(_tmp_dir.path(), "input.txt");
+    ASSERT_TRUE(fs::write(input_path, "replaced").has_value());
+    std::string output;
+    Process proc({helper_path(), "count-stdin"});
+    proc.stdin_from("hello").stdout_to(output);
+    ASSERT_TRUE(proc.execute());
+
+    EXPECT_THROW(proc.stdin_from_file(input_path), std::logic_error);
+    EXPECT_THROW(proc.stdin_from(Process::FileDescType {}), std::logic_error);
+    proc.stdin_from(" world").stdin_close();
+    ASSERT_TRUE(proc.wait_exit().value_or(false));
+    EXPECT_TRUE(proc.terminate());
+
+    EXPECT_EQ(output, build::is_windows ? "11\r\n" : "11\n");
+    EXPECT_TRUE(proc.stdin_from_file(input_path));
 }
 
 TEST_F(TestProcess, test_process_pipes_end_at_eof)

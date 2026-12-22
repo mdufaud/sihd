@@ -107,6 +107,12 @@ void Process::_apply_child_policy()
     }
 }
 
+void Process::_check_stdin_replaceable() const
+{
+    if (this->is_process_running())
+        throw std::logic_error("Cannot replace the stdin of a running process");
+}
+
 Process & Process::set_function(std::nullptr_t)
 {
     _fun_to_execute = nullptr;

@@ -48,6 +48,24 @@ TEST_F(TestDaemon, test_daemon_unknown_user_group_refused)
     EXPECT_EQ(daemon.working_dir(), tmp_dir.path());
 }
 
+TEST_F(TestDaemon, test_daemon_umask_is_octal_text)
+{
+    if constexpr (!Daemon::supported)
+        GTEST_SKIP() << "no daemon on this platform";
+
+    Daemon daemon("daemon");
+    EXPECT_EQ(daemon.umask(), 0077u);
+
+    EXPECT_TRUE(daemon.set_conf_str("umask", "0027").has_value());
+    EXPECT_EQ(daemon.umask(), 0027u);
+
+    EXPECT_FALSE(daemon.set_umask("0999"));
+    EXPECT_FALSE(daemon.set_umask("01000"));
+    EXPECT_FALSE(daemon.set_umask(01000));
+    EXPECT_FALSE(daemon.set_umask(""));
+    EXPECT_EQ(daemon.umask(), 0027u);
+}
+
 #if defined(__SIHD_LINUX__)
 TEST_F(TestDaemon, test_daemon_resolves_user_group)
 {

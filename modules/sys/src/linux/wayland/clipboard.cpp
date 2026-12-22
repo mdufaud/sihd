@@ -40,6 +40,9 @@ SIHD_NEW_LOGGER("sihd::sys::clipboard::wayland");
 namespace
 {
 
+// a hostile selection owner may stream forever inside the deadline budget
+constexpr size_t max_selection_bytes = 64 * 1024 * 1024;
+
 class Connection: public internal::wayland::Connection
 {
     public:
@@ -125,6 +128,8 @@ bool read_fd_until_eof(int fd, Timestamp deadline, ArrByte & out)
         ssize_t bytes = ::read(fd, buf, sizeof(buf));
         if (bytes > 0)
         {
+            if (out.size() + static_cast<size_t>(bytes) > max_selection_bytes)
+                return false;
             out.push_back(reinterpret_cast<const int8_t *>(buf), static_cast<size_t>(bytes));
             continue;
         }

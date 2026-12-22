@@ -139,6 +139,11 @@ TEST_F(TestFS, test_fs_path)
     EXPECT_EQ(fs::normalize(""), "");
 
     fs::set_sep('\\');
+    if constexpr (build::is_windows)
+    {
+        EXPECT_EQ(fs::normalize("\\\\server\\share\\dir\\..\\file"), "\\\\server\\share\\file");
+        EXPECT_EQ(fs::normalize("\\dir\\file"), "\\dir\\file");
+    }
     EXPECT_EQ(fs::filename("\\path\\to\\test.txt"), "test.txt");
     EXPECT_EQ(fs::parent("\\path\\to\\test.txt"), "\\path\\to");
 }

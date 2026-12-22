@@ -154,9 +154,20 @@ int parent_pid_of(HANDLE handle)
     return static_cast<int>(pbi.InheritedFromUniqueProcessId);
 }
 
+struct Infos
+{
+        int pid = -1;
+        std::string process_name;
+        std::string exe_path;
+        std::string cwd;
+        std::vector<std::string> env;
+        std::vector<std::string> cmd_line;
+        Timestamp creation_time;
+};
+
 } // namespace
 
-struct ProcessInfo::Impl
+struct ProcessInfo::Impl: public Infos
 {
         Impl(int pid) { this->load(pid); };
         Impl(std::string_view name) { this->load(this->find_from_pid(name)); };
@@ -165,6 +176,15 @@ struct ProcessInfo::Impl
             if (this->process_handle != INVALID_HANDLE_VALUE)
                 CloseHandle(this->process_handle);
         }
+
+        // the handle must not be owned twice, the infos stay those read when the process was alive
+        Impl(const Impl & other): Infos(other)
+        {
+            const HANDLE self = GetCurrentProcess();
+            if (!DuplicateHandle(self, other.process_handle, self, &process_handle, 0, FALSE, DUPLICATE_SAME_ACCESS))
+                process_handle = INVALID_HANDLE_VALUE;
+        }
+        Impl & operator=(const Impl &) = delete;
 
         int find_from_pid(std::string_view name);
         bool load(int pid);
@@ -180,13 +200,6 @@ struct ProcessInfo::Impl
         bool write_into_stdin(ArrCharView view) const;
 
         HANDLE process_handle = INVALID_HANDLE_VALUE;
-        int pid = -1;
-        std::string process_name;
-        std::string exe_path;
-        std::string cwd;
-        std::vector<std::string> env;
-        std::vector<std::string> cmd_line;
-        Timestamp creation_time;
 };
 
 bool ProcessInfo::Impl::still_exists()
@@ -275,24 +288,10 @@ bool ProcessInfo::Impl::load(int pid)
     return true;
 }
 
-bool ProcessInfo::Impl::write_into_stdin(ArrCharView view) const
+bool ProcessInfo::Impl::write_into_stdin(ArrCharView) const
 {
-    HANDLE handle_stdin;
-    if (!DuplicateHandle(GetCurrentProcess(),
-                         GetStdHandle(STD_INPUT_HANDLE),
-                         this->process_handle,
-                         &handle_stdin,
-                         0,
-                         FALSE,
-                         DUPLICATE_SAME_ACCESS))
-    {
-        return false;
-    }
-
-    DWORD written;
-    auto success = WriteFile(handle_stdin, view.data(), view.size(), &written, NULL);
-    CloseHandle(handle_stdin);
-    return success;
+    // DuplicateHandle lands the duplicate in the target process, not here: no windows equivalent of /proc/<pid>/fd/0
+    return false;
 }
 
 std::vector<ProcessInfo> ProcessInfo::get_all_process_from_name(std::string_view regex)
@@ -344,6 +343,8 @@ ProcessInfo::ProcessInfo(const ProcessInfo & process_info)
 {
     _impl = std::make_unique<Impl>(*process_info._impl);
 }
+
+ProcessInfo::ProcessInfo(ProcessInfo && process_info) noexcept = default;
 
 ProcessInfo::~ProcessInfo() = default;
 

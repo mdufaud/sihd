@@ -190,9 +190,9 @@ bool App::_apply_sihd_conf(const sihd::json::Json & conf)
             SIHD_LOG(error, "App: conf 'daemon' must be an object");
             return false;
         }
-        if (check_conf_keys(daemon, {"user", "group", "pid_file", "working_dir", "run"}, "daemon") == false)
+        if (check_conf_keys(daemon, {"user", "group", "pid_file", "working_dir", "umask", "run"}, "daemon") == false)
             return false;
-        for (const std::string_view key : {"user", "group", "pid_file", "working_dir"})
+        for (const std::string_view key : {"user", "group", "pid_file", "working_dir", "umask"})
         {
             if (daemon.contains(key) && daemon[key].is_string() == false)
             {
@@ -237,6 +237,8 @@ bool App::_apply_sihd_conf(const sihd::json::Json & conf)
         if (user_id && !_daemon.set_user(*user_id))
             return false;
 
+        if (daemon.contains("umask") && !_daemon.set_umask(daemon["umask"].get_or<std::string>("")))
+            return false;
         if (daemon.contains("pid_file"))
             _daemon.set_pid_file_path(daemon["pid_file"].get_or<std::string>(""));
         if (daemon.contains("working_dir"))

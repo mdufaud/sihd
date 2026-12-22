@@ -32,6 +32,10 @@ class Daemon: public sihd::util::Named,
         bool set_group(const user::GroupId & group_id);
         bool set_pid_file_path(std::string_view path);
         bool set_working_dir_path(std::string_view path);
+        // applied at daemonize: 0077 by default so the daemon creates private files
+        bool set_umask(mode_t mask);
+        // octal digits, the json form: "0027"
+        bool set_umask(const std::string & octal_mask);
 
         /*
             clear LoggerManager's loggers and/or install any file logger before calling run
@@ -42,6 +46,7 @@ class Daemon: public sihd::util::Named,
         const user::GroupId & group_id() const { return _group; }
         const std::string & pid_file() const { return _pid_file_path; }
         const std::string & working_dir() const { return _working_dir_path; }
+        mode_t umask() const { return _umask; }
 
     private:
         bool _lock_pid_file();
@@ -59,6 +64,7 @@ class Daemon: public sihd::util::Named,
         bool _group_explicit = false;
         std::string _pid_file_path;
         std::string _working_dir_path;
+        mode_t _umask;
         FileMutex _pid_file_mutex;
         std::unique_lock<FileMutex> _lock;
 };

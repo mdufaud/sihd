@@ -40,6 +40,9 @@ mqd_t mq_handle(intptr_t mq)
     return static_cast<mqd_t>(mq);
 }
 
+// a deadline in the past returns at once: try_* never toggle O_NONBLOCK on the shared descriptor
+constexpr timespec expired_deadline = {};
+
 } // namespace
 
 Result<void> MessageQueue::create(const std::string & name, size_t max_messages, size_t max_message_size, mode_t mode)
@@ -130,26 +133,19 @@ Result<void> MessageQueue::try_send(ArrByteView data, unsigned priority)
     if (_mq == -1)
         return std::unexpected(Error(not_initialized, "message queue is not open"));
 
-    struct mq_attr attr = {};
-    if (mq_getattr(mq_handle(_mq), &attr) == -1)
-        return std::unexpected(Error::from_errno("could not mq_getattr '{}'", _name));
-    const bool was_nonblocking = attr.mq_flags & O_NONBLOCK;
-
-    if (!was_nonblocking)
+    while (mq_timedsend(mq_handle(_mq),
+                        reinterpret_cast<const char *>(data.data()),
+                        data.byte_size(),
+                        priority,
+                        &expired_deadline)
+           == -1)
     {
-        auto nonblocking = this->set_nonblocking(true);
-        SIHD_UNEXPECTED_RETURN(nonblocking);
+        if (errno == ETIMEDOUT)
+            return std::unexpected(Error(would_block, "could not mq_send '{}': queue is full", _name));
+        if (errno != EINTR)
+            return std::unexpected(Error::from_errno("could not mq_send '{}'", _name));
     }
-
-    auto sent = this->send(data, priority);
-
-    if (!was_nonblocking)
-    {
-        auto restored = this->set_nonblocking(false);
-        if (!restored)
-            return restored;
-    }
-    return sent;
+    return {};
 }
 
 Result<void> MessageQueue::timed_send(ArrByteView data, Duration timeout, unsigned priority)
@@ -202,34 +198,17 @@ std::optional<std::string> MessageQueue::try_receive(unsigned *priority)
     if (_mq == -1)
         return std::nullopt;
 
-    struct mq_attr attr = {};
-    if (mq_getattr(mq_handle(_mq), &attr) == -1)
-        return std::nullopt;
-    const bool was_nonblocking = attr.mq_flags & O_NONBLOCK;
-
-    if (!was_nonblocking && !this->set_nonblocking(true))
-        return std::nullopt;
-
     std::vector<char> buffer(_msg_size);
     unsigned prio = 0;
     ssize_t size;
-    while ((size = mq_receive(mq_handle(_mq), buffer.data(), buffer.size(), &prio)) == -1)
+    while ((size = mq_timedreceive(mq_handle(_mq), buffer.data(), buffer.size(), &prio, &expired_deadline)) == -1)
     {
         if (errno != EINTR)
-            break;
+            return std::nullopt;
     }
-    std::optional<std::string> ret;
-    if (size >= 0)
-    {
-        if (priority != nullptr)
-            *priority = prio;
-        ret = std::string(buffer.data(), static_cast<size_t>(size));
-    }
-
-    if (!was_nonblocking)
-        (void)this->set_nonblocking(false);
-
-    return ret;
+    if (priority != nullptr)
+        *priority = prio;
+    return std::string(buffer.data(), static_cast<size_t>(size));
 }
 
 Result<std::string> MessageQueue::timed_receive(Duration timeout, unsigned *priority)

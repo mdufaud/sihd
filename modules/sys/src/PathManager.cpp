@@ -43,7 +43,11 @@ bool check_if_match(std::string_view path, std::string_view search, std::string_
 {
     bool ret = false;
     std::filesystem::perms mode = mode_from_str(mode_str);
-    std::string path_to_search = (std::filesystem::path(path) / search).string();
+    // a rooted search replaces the base and a leading '..' leaves it: refused, links are followed
+    const std::filesystem::path relative = std::filesystem::path(search).lexically_normal();
+    if (relative.has_root_path() || (!relative.empty() && *relative.begin() == ".."))
+        return false;
+    std::string path_to_search = (std::filesystem::path(path) / relative).string();
     std::error_code ec;
     if (std::filesystem::exists(path_to_search, ec))
     {

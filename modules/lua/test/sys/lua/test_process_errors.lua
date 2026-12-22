@@ -25,6 +25,18 @@ do
     must_raise(function() proc:stderr_to("nope") end, "stderr_to(string)")
 end
 
+log.info("Process:stdin_from_file refuses a running process")
+do
+    local proc = sihd.sys.Process()
+    -- cat and sort both wait for the end of their stdin
+    proc:add_argv(package.config:sub(1, 1) == "\\" and "sort" or "cat")
+    proc:stdin_from("")
+    proc:execute()
+    must_raise(function() proc:stdin_from_file("/dev/null") end, "stdin_from_file(running)")
+    proc:stdin_close()
+    proc:wait_any(0)
+end
+
 log.info("Executing a nonexistent binary fails cleanly")
 do
     local proc = sihd.sys.Process()
