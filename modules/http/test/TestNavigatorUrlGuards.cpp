@@ -73,6 +73,24 @@ TEST_F(TestNavigatorUrlGuards, test_navigator_refuses_non_http_scheme)
     }
 }
 
+TEST_F(TestNavigatorUrlGuards, test_navigator_refuses_an_invalid_port)
+{
+    Navigator navigator;
+    allow_local_targets(navigator);
+
+    for (const char *url : {"http://localhost:99999/x", "localhost:99999/x", "http://[::1]:99999/x"})
+    {
+        auto resp = navigator.get(url);
+        ASSERT_FALSE(resp.has_value()) << url;
+        EXPECT_EQ(resp.error().message, "invalid url port: '99999'");
+    }
+
+    // the default port must not replace the refused one
+    auto connected = navigator.ws_connect("ws://[::1]:99999", "proto-two");
+    ASSERT_FALSE(connected.has_value());
+    EXPECT_EQ(connected.error().message, "invalid url port: '99999'");
+}
+
 TEST_F(TestNavigatorUrlGuards, test_navigator_ws_connect_keeps_the_query_string)
 {
     HeadCaptureServer capture;

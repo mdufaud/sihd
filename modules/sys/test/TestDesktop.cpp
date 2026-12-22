@@ -28,6 +28,7 @@ TEST_F(TestDesktop, test_open_uri_refuses_what_is_no_uri)
     expect_error(desktop::open_uri(""), ErrorCode::invalid_argument, "not a uri: ''");
     expect_error(desktop::open_uri("no/scheme"), ErrorCode::invalid_argument, "not a uri: 'no/scheme'");
     expect_error(desktop::open_uri("C:/windows"), ErrorCode::invalid_argument, "not a uri: 'C:/windows'");
+    expect_error(desktop::open_uri("http://host:99999"), ErrorCode::invalid_argument, "invalid url port: '99999'");
 }
 
 TEST_F(TestDesktop, test_open_uri_refuses_a_file_uri)

@@ -20,6 +20,21 @@ int64_t read_signed(const uint8_t *buf)
     return value;
 }
 
+// converting a double outside the integer range is UB: saturate instead
+template <typename T>
+T saturated(double value)
+{
+    // max() has no exact double, the power of two above it has
+    const double end = std::ldexp(1.0, std::numeric_limits<T>::digits);
+    if (std::isnan(value))
+        return 0;
+    if (value >= end)
+        return std::numeric_limits<T>::max();
+    if (value < static_cast<double>(std::numeric_limits<T>::min()))
+        return std::numeric_limits<T>::min();
+    return static_cast<T>(value);
+}
+
 } // namespace
 
 Value::Value(): data({.n = 0}), type(TYPE_NONE) {}
@@ -181,7 +196,14 @@ Value Value::cast(Type type) const
         return Value(this->to_double());
     Value cast_value = *this;
     if (this->is_float())
-        cast_value.data.n = static_cast<int64_t>(this->to_double());
+    {
+        const double value = this->to_double();
+        // a negative value keeps its signed bits, as an integer does
+        if (type == TYPE_ULONG && value > 0)
+            cast_value.data.un = saturated<uint64_t>(value);
+        else
+            cast_value.data.n = saturated<int64_t>(value);
+    }
     cast_value.type = type;
     return cast_value;
 }

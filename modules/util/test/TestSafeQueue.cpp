@@ -329,4 +329,17 @@ TEST_F(TestSafeQueue, test_safequeue_terminate_unblocks_all_consumers)
     EXPECT_EQ(unblocked.load(), 3);
 }
 
+TEST_F(TestSafeQueue, test_safequeue_front_back_throw_on_empty)
+{
+    SafeQueue<int> queue;
+
+    EXPECT_THROW(queue.front(), std::out_of_range);
+    EXPECT_THROW(queue.back(), std::out_of_range);
+
+    ASSERT_TRUE(queue.push(7));
+
+    EXPECT_EQ(queue.front(), 7);
+    EXPECT_EQ(queue.back(), 7);
+}
+
 } // namespace test

@@ -65,6 +65,19 @@ TEST_F(TestCollector, test_collector_not_providing)
     EXPECT_FALSE(collector.collect());
 }
 
+TEST_F(TestCollector, test_collector_without_provider_refuses_to_start)
+{
+    Collector<int> collector;
+
+    EXPECT_FALSE(collector.can_collect());
+    EXPECT_FALSE(collector.collect());
+
+    std::thread worker([&collector] { EXPECT_FALSE(collector.start()); });
+    worker.join();
+
+    EXPECT_FALSE(collector.is_running());
+}
+
 TEST_F(TestCollector, test_collector_service_lifecycle)
 {
     std::vector<int> items = {10, 20, 30};

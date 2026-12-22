@@ -1,3 +1,6 @@
+#include <stdexcept>
+#include <utility>
+
 #include <sihd/util/Url.hpp>
 #include <sihd/util/str.hpp>
 
@@ -19,6 +22,14 @@ constexpr std::string_view hex_chars = "0123456789ABCDEF";
 
 Url::Url(std::string_view url)
 {
+    auto decoded = this->decode(url);
+    if (!decoded)
+        throw std::runtime_error(decoded.error().message);
+}
+
+Result<void> Url::decode(std::string_view url)
+{
+    Url decoded;
     std::string_view remainder = url;
 
     // 1. Extract scheme: ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":"
@@ -35,7 +46,7 @@ Url::Url(std::string_view url)
         }
         if (valid)
         {
-            scheme = std::string(potential);
+            decoded.scheme = std::string(potential);
             remainder = remainder.substr(colon + 1);
         }
     }
@@ -43,7 +54,7 @@ Url::Url(std::string_view url)
     // 2. Authority (optional) — "//" authority
     if (remainder.size() >= 2 && remainder[0] == '/' && remainder[1] == '/')
     {
-        has_authority = true;
+        decoded.has_authority = true;
         remainder = remainder.substr(2);
 
         auto auth_end = remainder.find_first_of("/?#");
@@ -53,40 +64,43 @@ Url::Url(std::string_view url)
         auto at = authority.rfind('@');
         if (at != std::string_view::npos)
         {
-            userinfo = std::string(authority.substr(0, at));
+            decoded.userinfo = std::string(authority.substr(0, at));
             authority = authority.substr(at + 1);
         }
 
+        std::string_view port_text;
         if (!authority.empty() && authority[0] == '[')
         {
             auto bracket = authority.find(']');
             if (bracket != std::string_view::npos)
             {
-                host = std::string(authority.substr(1, bracket - 1));
+                decoded.host = std::string(authority.substr(1, bracket - 1));
                 authority = authority.substr(bracket + 1);
                 if (!authority.empty() && authority[0] == ':')
-                {
-                    if (const auto port_val = str::convert_from_string<long>(authority.substr(1)))
-                        port = static_cast<int>(*port_val);
-                }
+                    port_text = authority.substr(1);
             }
         }
         else
         {
+            // more than one ':' is a bare ipv6 host, not a port separator
             auto port_colon = authority.rfind(':');
 
-            if (port_colon != std::string_view::npos)
+            if (port_colon != std::string_view::npos && authority.find(':') == port_colon)
             {
-                if (const auto port_val = str::convert_from_string<long>(authority.substr(port_colon + 1)))
-                {
-                    host = std::string(authority.substr(0, port_colon));
-                    port = static_cast<int>(*port_val);
-                }
-                else
-                    host = std::string(authority);
+                port_text = authority.substr(port_colon + 1);
+                authority = authority.substr(0, port_colon);
             }
-            else
-                host = std::string(authority);
+            decoded.host = std::string(authority);
+        }
+
+        // "host:" is valid and has no port (RFC 3986 3.2.3)
+        if (!port_text.empty())
+        {
+            const auto port = str::convert_from_string<uint16_t>(port_text);
+            // the conversion takes a sign and stops at the first character that is no digit
+            if (!port || port_text.find_first_not_of("0123456789") != std::string_view::npos)
+                return std::unexpected(Error(ErrorCode::invalid_argument, "invalid url port: '{}'", port_text));
+            decoded.port = *port;
         }
     }
 
@@ -95,7 +109,7 @@ Url::Url(std::string_view url)
         auto frag_pos = remainder.find('#');
         if (frag_pos != std::string_view::npos)
         {
-            fragment = std::string(remainder.substr(frag_pos + 1));
+            decoded.fragment = std::string(remainder.substr(frag_pos + 1));
             remainder = remainder.substr(0, frag_pos);
         }
 
@@ -103,25 +117,22 @@ Url::Url(std::string_view url)
         if (query_pos != std::string_view::npos)
         {
             std::string_view query_str = remainder.substr(query_pos + 1);
-            path = std::string(remainder.substr(0, query_pos));
+            decoded.path = std::string(remainder.substr(0, query_pos));
             for (const auto & param : str::split(query_str, "&"))
             {
                 auto [key, value] = str::split_pair(param, "=");
                 if (!key.empty())
-                    query_params[Url::str_decode(key)] = Url::str_decode(value);
+                    decoded.query_params[Url::str_decode(key)] = Url::str_decode(value);
             }
         }
         else
-            path = std::string(remainder);
+            decoded.path = std::string(remainder);
     }
 
-    if (has_authority && path.empty())
-        path = "/";
-}
-
-Url Url::decode(std::string_view url)
-{
-    return Url(url);
+    if (decoded.has_authority && decoded.path.empty())
+        decoded.path = "/";
+    *this = std::move(decoded);
+    return {};
 }
 
 std::string Url::str_encode(std::string_view str)

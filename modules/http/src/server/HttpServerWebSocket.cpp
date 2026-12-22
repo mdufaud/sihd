@@ -242,10 +242,12 @@ bool HttpServer::Impl::is_websocket_origin_allowed(struct lws *wsi)
         return true;
 
     const std::optional<std::string> host = this->get_header(wsi, WSI_TOKEN_HOST);
-    const Url origin_url(lowered);
-    if (host.has_value() == false || origin_url.has_authority == false)
+    Url origin_url;
+    if (host.has_value() == false || !origin_url.decode(lowered) || origin_url.has_authority == false)
         return false;
-    const Url host_url("//" + *host);
+    Url host_url;
+    if (!host_url.decode("//" + *host))
+        return false;
     // a domain can be rebound to this server: only a literal address or localhost proves the page is ours
     const bool literal_host = sihd::net::ip::is_valid_ip(host_url.host) || str::iequals(host_url.host, "localhost");
     return literal_host && str::iequals(origin_url.host, host_url.host) && origin_url.port == host_url.port;

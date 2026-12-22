@@ -1,7 +1,9 @@
 #include <sys/time.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -44,6 +46,28 @@ Seconds platform_seconds(UnixTime seconds)
     if (!std::in_range<Seconds>(seconds))
         throw std::out_of_range("seconds are outside the platform range");
     return static_cast<Seconds>(seconds);
+}
+
+// converting a double outside the integer range is UB: every double entry point saturates first
+constexpr double max_double_seconds = (double)(std::numeric_limits<UnixTime>::max() / 1000000000);
+
+double saturated(double value, double limit)
+{
+    if (std::isnan(value))
+        return 0.0;
+    return std::clamp(value, -limit, limit);
+}
+
+struct timeval split_double_seconds(double time, double subsecond_units)
+{
+    struct timeval ret;
+    // tv_sec is 32 bits on windows
+    constexpr double max_tv_sec = (double)std::numeric_limits<decltype(ret.tv_sec)>::max();
+    const double seconds = saturated(time, std::min(max_double_seconds, max_tv_sec));
+
+    ret.tv_sec = seconds;
+    ret.tv_usec = (seconds - (double)ret.tv_sec) * subsecond_units;
+    return ret;
 }
 
 UnixTime compose_time(UnixTime seconds, UnixTime nanoseconds)
@@ -195,20 +219,12 @@ double to_freq(UnixTime nano)
 
 struct timeval double_to_tv(double time)
 {
-    struct timeval ret;
-
-    ret.tv_sec = (time_t)time;
-    ret.tv_usec = (time - (time_t)time) * 1E6;
-    return ret;
+    return split_double_seconds(time, 1E6);
 }
 
 struct timeval double_to_nano_tv(double time)
 {
-    struct timeval ret;
-
-    ret.tv_sec = (time_t)time;
-    ret.tv_usec = (time - (time_t)time) * 1E9;
-    return ret;
+    return split_double_seconds(time, 1E9);
 }
 
 struct timeval milli_to_tv(UnixTime milliseconds)
@@ -334,16 +350,18 @@ int clock_microsecond(UnixTime nano)
 
 UnixTime from_double(double sec_milli)
 {
-    time_t sec = (time_t)sec_milli;
-    UnixTime nano = (double)(sec_milli - sec) * 1E9;
-    return time::sec(sec) + nano;
+    const double seconds = saturated(sec_milli, max_double_seconds);
+    const UnixTime sec = (UnixTime)seconds;
+    const UnixTime nano = (UnixTime)((seconds - (double)sec) * 1E9);
+    return compose_time(sec, nano);
 }
 
 UnixTime from_double_milliseconds(double milli_micro)
 {
-    time_t milliseconds = (time_t)milli_micro;
-    UnixTime nano = (double)(milli_micro - milliseconds) * 1E6;
-    return time::milliseconds(milliseconds) + nano;
+    const double total = saturated(milli_micro, max_double_seconds * 1000.0);
+    const UnixTime milliseconds = (UnixTime)total;
+    const UnixTime nano = (UnixTime)((total - (double)milliseconds) * 1E6);
+    return compose_time(milliseconds / 1000, (milliseconds % 1000) * 1000000 + nano);
 }
 
 UnixTime tv(const struct timeval & tv)

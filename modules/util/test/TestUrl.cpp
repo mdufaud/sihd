@@ -1,3 +1,5 @@
+#include <stdexcept>
+
 #include <gtest/gtest.h>
 
 #include <sihd/util/Logger.hpp>
@@ -28,6 +30,41 @@ TEST_F(TestUrl, test_parse_basic)
     EXPECT_EQ(url.path, "/path");
     EXPECT_TRUE(url.query_params.empty());
     EXPECT_TRUE(url.fragment.empty());
+}
+
+TEST_F(TestUrl, test_invalid_port_is_refused)
+{
+    for (const std::string port : {"-1", "65536", "99999", "4294967290", "abc", "80abc", "+80", " 80"})
+    {
+        for (const std::string host : {"host", "[::1]"})
+        {
+            const std::string text = "http://" + host + ":" + port + "/path";
+            SCOPED_TRACE(text);
+
+            Url url("https://kept.example/path");
+            const auto decoded = url.decode(text);
+            ASSERT_FALSE(decoded);
+            EXPECT_EQ(decoded.error().code, ErrorCode::invalid_argument);
+            EXPECT_EQ(decoded.error().message, "invalid url port: '" + port + "'");
+            EXPECT_EQ(url.encode(), "https://kept.example/path");
+            EXPECT_THROW((void)Url(text), std::runtime_error);
+        }
+    }
+}
+
+TEST_F(TestUrl, test_parse_port_limits)
+{
+    Url limit("http://host:65535/path");
+    EXPECT_EQ(limit.host, "host");
+    EXPECT_EQ(limit.port, 65535);
+
+    Url empty_port("http://host:/path");
+    EXPECT_EQ(empty_port.host, "host");
+    EXPECT_EQ(empty_port.port, 0);
+
+    Url bare_ipv6("http://::1/path");
+    EXPECT_EQ(bare_ipv6.host, "::1");
+    EXPECT_EQ(bare_ipv6.port, 0);
 }
 
 TEST_F(TestUrl, test_parse_with_port)
@@ -138,14 +175,14 @@ TEST_F(TestUrl, test_url_str_encode_decode_roundtrip)
     EXPECT_EQ(Url::str_decode("%C3%A9"), "\xC3\xA9");
 }
 
-TEST_F(TestUrl, test_decode_factory)
+TEST_F(TestUrl, test_decode_replaces_every_component)
 {
-    Url url = Url::decode("https://example.com:8443/api?key=val#frag");
-    EXPECT_EQ(url.scheme, "https");
-    EXPECT_EQ(url.host, "example.com");
-    EXPECT_EQ(url.port, 8443);
-    EXPECT_EQ(url.query_params.at("key"), "val");
-    EXPECT_EQ(url.fragment, "frag");
+    Url url("ftp://user@old.example:21/old?old=1");
+    ASSERT_TRUE(url.decode("https://example.com:8443/api?key=val#frag"));
+    EXPECT_EQ(url.encode(), "https://example.com:8443/api?key=val#frag");
+
+    ASSERT_TRUE(url.decode("mailto:quidam@exemple.com"));
+    EXPECT_EQ(url.encode(), "mailto:quidam@exemple.com");
 }
 
 TEST_F(TestUrl, test_encode_from_fields)

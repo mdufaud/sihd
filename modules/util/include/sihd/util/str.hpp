@@ -203,6 +203,7 @@ bool is_char_enclose_stop(int c, const char *authorized_stop_enclose = encloses_
  * is_escaped_char("\[hello", 1) == true
  * is_escaped_char("\\[hello", 1) == true
  * is_escaped_char("\\[hello", 2) == false
+ * is_escaped_char("\\\[hello", 3) == true
  */
 bool is_escaped_char(const char *str, int index, int escape = escape_char());
 

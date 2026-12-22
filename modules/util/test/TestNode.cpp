@@ -183,6 +183,19 @@ TEST_F(TestNode, test_node_remove_children)
     EXPECT_EQ(root.get_child("c"), nullptr);
 }
 
+TEST_F(TestNode, test_node_refuses_a_second_ownership_of_an_aliased_child)
+{
+    Node root("root");
+    Named *child = new Named("child");
+    ASSERT_TRUE(root.add_child("alias", child, true));
+
+    auto twice = root.add_child(child, true);
+    ASSERT_FALSE(twice);
+    EXPECT_EQ(twice.error().code, ErrorCode::already_exists);
+
+    root.remove_children();
+}
+
 TEST_F(TestNode, test_node_add_child_guards)
 {
     Node root("root");

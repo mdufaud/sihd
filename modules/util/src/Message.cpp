@@ -52,7 +52,7 @@ bool Message::finish()
     this->_update_field_size();
     if (!_arr.resize(_total_size))
         return false;
-    __assign_arr_at = 0;
+    _assign_arr_at = 0;
     _finished = this->field_assign_buffer(_arr.buf());
     return _finished;
 }
@@ -65,19 +65,19 @@ bool Message::field_resize(size_t size)
 
 bool Message::_assign_field_array(IMessageField *field)
 {
-    if (field->field_byte_size() > _total_size - __assign_arr_at)
+    if (field->field_byte_size() > _total_size - _assign_arr_at)
         return false;
-    bool ret = field->field_assign_buffer(_arr.buf() + __assign_arr_at);
+    bool ret = field->field_assign_buffer(_arr.buf() + _assign_arr_at);
     if (ret)
     {
-        __assign_arr_at += field->field_byte_size();
-        if (__assign_arr_at > _total_size)
+        _assign_arr_at += field->field_byte_size();
+        if (_assign_arr_at > _total_size)
         {
             SIHD_LOG(error,
                      "Message: for {} total size {} is inferior to calculated size {}",
                      this->name(),
                      _total_size,
-                     __assign_arr_at);
+                     _assign_arr_at);
             return false;
         }
     }
@@ -88,7 +88,7 @@ bool Message::field_assign_buffer(void *buffer)
 {
     if (_arr.assign_bytes(buffer, this->field_byte_size()) == false)
         return false;
-    __assign_arr_at = 0;
+    _assign_arr_at = 0;
     for (const auto & name : this->children_keys())
     {
         IMessageField *field = _fields.at(name);

@@ -34,7 +34,7 @@ class Collector: public Observable<Collector<T>>,
 
         bool collect()
         {
-            if (_provider_ptr->providing() && _provider_ptr->provide(&_data))
+            if (this->can_collect() && _provider_ptr->provide(&_data))
             {
                 this->notify_observers(this);
                 return true;
@@ -53,6 +53,8 @@ class Collector: public Observable<Collector<T>>,
     protected:
         bool on_start() override
         {
+            if (_provider_ptr == nullptr)
+                return false;
             // a stop() is read from the controller flag: this reset never erases it
             _running = true;
             this->service_set_ready();

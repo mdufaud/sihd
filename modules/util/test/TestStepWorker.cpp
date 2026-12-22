@@ -4,6 +4,8 @@
 #include <gtest/gtest.h>
 
 #include <sihd/util/StepWorker.hpp>
+#include <sihd/util/Synchronizer.hpp>
+#include <sihd/util/time.hpp>
 
 namespace test
 {
@@ -83,6 +85,32 @@ TEST_F(TestStepWorker, test_stepworker_callbacks)
 
     EXPECT_TRUE(setup_called);
     EXPECT_TRUE(teardown_called);
+}
+
+TEST_F(TestStepWorker, test_stepworker_frequency_change_while_running)
+{
+    std::atomic<int> count {0};
+    Synchronizer first_step;
+    ASSERT_TRUE(first_step.init_sync(2));
+
+    StepWorker worker([&count, &first_step]() -> bool {
+        if (count.fetch_add(1) == 0)
+            first_step.sync();
+        return true;
+    });
+
+    ASSERT_TRUE(worker.set_frequency(100));
+    EXPECT_DOUBLE_EQ(worker.frequency(), 100.0);
+
+    ASSERT_TRUE(worker.start_sync_worker("test-step-freq-change"));
+    ASSERT_TRUE(first_step.sync(Duration(time::sec(5))));
+
+    EXPECT_TRUE(worker.set_frequency(20));
+    EXPECT_DOUBLE_EQ(worker.frequency(), 20.0);
+
+    EXPECT_TRUE(worker.stop_worker());
+
+    EXPECT_GT(count.load(), 0);
 }
 
 } // namespace test

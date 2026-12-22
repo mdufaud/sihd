@@ -1,4 +1,5 @@
 #include <atomic>
+#include <stdexcept>
 #include <thread>
 
 #include <gtest/gtest.h>
@@ -91,6 +92,13 @@ class FakeBlockingService: public ABlockingService
     private:
         Waitable _waitable;
         bool _stop_requested = false;
+};
+
+class ThrowingBlockingService: public ABlockingService
+{
+    public:
+        bool on_start() override { throw std::runtime_error("boom"); }
+        bool on_stop() override { return true; }
 };
 
 // its loop starts only once a stop ran: what a reset of a stop flag at the top of on_start would erase
@@ -466,6 +474,16 @@ TEST_F(TestService, test_service_blocking)
         EXPECT_FALSE(service.is_ready());
         EXPECT_TRUE(service.stop());
     }
+}
+
+TEST_F(TestService, test_service_blocking_a_throwing_on_start_stops_running)
+{
+    ThrowingBlockingService service;
+
+    std::jthread runner([&service] { EXPECT_THROW(service.start(), std::runtime_error); });
+    runner.join();
+
+    EXPECT_FALSE(service.is_running());
 }
 
 TEST_F(TestService, test_service_blocking_sees_a_stop_landing_before_its_loop)

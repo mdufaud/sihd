@@ -120,6 +120,19 @@ TEST_F(TestValue, test_value_cast)
     EXPECT_EQ(float_as_double.data.d, 2.5);
     EXPECT_EQ(double_as_int.type, TYPE_INT);
     EXPECT_EQ(double_as_int.data.i, 2);
+
+    const Value negative_as_ulong = Value(static_cast<int64_t>(-1)).cast(TYPE_ULONG);
+    EXPECT_EQ(negative_as_ulong.type, TYPE_ULONG);
+    EXPECT_EQ(negative_as_ulong.data.un, std::numeric_limits<uint64_t>::max());
+
+    const Value large_as_ulong = Value(1e19).cast(TYPE_ULONG);
+    EXPECT_EQ(large_as_ulong.data.un, 10000000000000000000ull);
+
+    const Value runaway_as_ulong = Value(1e300).cast(TYPE_ULONG);
+    EXPECT_EQ(runaway_as_ulong.data.un, std::numeric_limits<uint64_t>::max());
+
+    const Value runaway_as_long = Value(1e300).cast(TYPE_LONG);
+    EXPECT_EQ(runaway_as_long.data.n, std::numeric_limits<int64_t>::max());
 }
 
 TEST_F(TestValue, test_value_max)

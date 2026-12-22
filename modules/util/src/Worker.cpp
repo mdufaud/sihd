@@ -1,3 +1,6 @@
+#include <stdexcept>
+#include <system_error>
+
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/ScopedModifier.hpp>
 #include <sihd/util/Worker.hpp>
@@ -28,14 +31,15 @@ Worker::~Worker()
 
 void Worker::set_method(std::function<bool()> method)
 {
+    // a worker being stopped is no longer started while its method still runs
+    if (this->is_worker_started() || this->is_worker_running())
+        throw std::logic_error("Cannot set a method while the worker is started");
     _run_method = std::move(method);
 }
 
 void Worker::set_runnable(IRunnable *runnable)
 {
-    _run_method = [runnable] {
-        return runnable->run();
-    };
+    this->set_method([runnable] { return runnable->run(); });
 }
 
 bool Worker::start_worker(std::string_view name)
@@ -55,7 +59,16 @@ bool Worker::start_worker(std::string_view name)
     if (ret)
     {
         _worker_thread_name = name;
-        _worker_thread = std::thread(&Worker::pre_run, this);
+        try
+        {
+            _worker_thread = std::thread(&Worker::pre_run, this);
+        }
+        catch (const std::system_error & err)
+        {
+            SIHD_LOG(error, "Worker: could not start worker '{}': {}", name, err.what());
+            _started = false;
+            return false;
+        }
     }
 
     _started = ret;

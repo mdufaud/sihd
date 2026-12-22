@@ -611,6 +611,11 @@ TEST_F(TestStr, test_str_find_escape)
     EXPECT_EQ(str::find_char_not_escaped("\\??", '?'), 2);
     EXPECT_EQ(str::find_char_not_escaped("\\", '?'), -1);
     EXPECT_EQ(str::find_char_not_escaped("", ' '), -1);
+
+    EXPECT_TRUE(str::is_escaped_char("\\x", 1));
+    EXPECT_FALSE(str::is_escaped_char("\\\\x", 2));
+    EXPECT_TRUE(str::is_escaped_char("\\\\\\x", 3));
+    EXPECT_EQ(str::find_char_not_escaped("hello \\\\\\?", '?'), -1);
 }
 
 TEST_F(TestStr, test_str_find_enclose)

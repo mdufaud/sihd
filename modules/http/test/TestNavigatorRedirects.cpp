@@ -189,6 +189,27 @@ TEST_F(TestNavigatorRedirects, test_navigator_redirect_to_non_http_scheme_is_not
     EXPECT_EQ(meta->final_url(), loopback_url("localhost:3001/api/meta_file"));
 }
 
+TEST_F(TestNavigatorRedirects, test_navigator_redirect_to_an_invalid_port_is_refused)
+{
+    ServerScope scope;
+    scope.server._webservice->set_entry_point("bad_port",
+                                              redirect_to(HttpStatus::Found, "http://localhost:99999/api/dest"));
+    scope.start();
+
+    Navigator navigator;
+    allow_local_targets(navigator);
+
+    auto resp = navigator.get(loopback_url("localhost:3001/api/bad_port"));
+    ASSERT_TRUE(resp.has_value());
+    EXPECT_EQ(resp->status(), HttpStatus::Found);
+    EXPECT_EQ(resp->redirect_refusal(), "invalid url port: '99999'");
+
+    navigator.set_redirect_policy(RedirectPolicy::SameHost);
+    resp = navigator.get(loopback_url("localhost:3001/api/bad_port"));
+    ASSERT_TRUE(resp.has_value());
+    EXPECT_EQ(resp->status(), HttpStatus::Found);
+}
+
 TEST_F(TestNavigatorRedirects, test_navigator_cross_origin_redirect_drops_auth)
 {
     ServerScope scope;

@@ -437,6 +437,10 @@ TEST_F(TestRequest, test_request_options_parameters_and_progress)
     EXPECT_EQ(response->content().cpp_str(), "sihd");
     EXPECT_TRUE(saw_upload_total);
     EXPECT_TRUE(saw_download_total);
+
+    auto invalid_port = http::post("http://localhost:99999/api/params", "body", options);
+    ASSERT_FALSE(invalid_port.has_value());
+    EXPECT_EQ(invalid_port.error().message, "invalid url port: '99999'");
 }
 
 } // namespace test

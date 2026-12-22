@@ -22,12 +22,6 @@ namespace sihd::http
 namespace
 {
 
-struct UrlScheme
-{
-        std::string name;
-        bool has_authority = false;
-};
-
 struct Origin
 {
         std::string scheme;
@@ -53,37 +47,30 @@ long parse_retry_after(std::string_view value)
 }
 
 // curl takes "host:port/path" as http, Url takes "host" for a scheme
-UrlScheme navigator_scheme(std::string_view url)
+Result<Url> decode_navigator_url(std::string_view url)
 {
-    const Url parsed(url);
-    if (parsed.scheme.empty())
-        return {"http", false};
-    if (parsed.has_authority)
-        return {str::to_lower_copy(parsed.scheme), true};
+    Url parsed;
+    auto decoded = parsed.decode(url);
+    SIHD_UNEXPECTED_RETURN(decoded);
+    str::to_lower(parsed.scheme);
+    if (!parsed.scheme.empty() && parsed.has_authority)
+        return parsed;
     const std::string_view port = std::string_view(parsed.path).substr(0, parsed.path.find('/'));
-    if (!port.empty() && std::ranges::all_of(port, [](char digit) { return str::is_digit(digit); }))
-        return {"http", false};
-    return {str::to_lower_copy(parsed.scheme), false};
+    const bool is_host_port = !port.empty()
+                              && std::ranges::all_of(port, [](char digit) { return str::is_digit(digit); });
+    if (parsed.scheme.empty() || is_host_port)
+    {
+        auto completed = parsed.decode(fmt::format("http://{}", url));
+        SIHD_UNEXPECTED_RETURN(completed);
+    }
+    return parsed;
 }
 
-Url parse_navigator_url(std::string_view url)
-{
-    if (navigator_scheme(url).has_authority)
-        return Url(url);
-    return Url(fmt::format("http://{}", url));
-}
-
-bool is_http_url(std::string_view url)
-{
-    const std::string scheme = navigator_scheme(url).name;
-    return scheme == "http" || scheme == "https";
-}
-
+// only for a url check_target accepted: it refuses the ones that do not decode
 Origin origin_of(std::string_view url)
 {
-    const Url parsed = parse_navigator_url(url);
-    const std::string scheme = navigator_scheme(url).name;
-    return {scheme, str::to_lower_copy(parsed.host), parsed.port > 0 ? parsed.port : scheme_port(scheme)};
+    const Url parsed = decode_navigator_url(url).value();
+    return {parsed.scheme, str::to_lower_copy(parsed.host), parsed.port > 0 ? parsed.port : scheme_port(parsed.scheme)};
 }
 
 bool carries_payload(HttpRequest::RequestType type)
@@ -253,7 +240,7 @@ void Navigator::Impl::enforce_domain_delay(const std::string & url)
 {
     if (rate.domain_delay_ms <= 0)
         return;
-    std::string host = parse_navigator_url(url).host;
+    const std::string host = origin_of(url).host;
     auto it = rate.last_request_time.find(host);
     if (it != rate.last_request_time.end())
     {
@@ -302,26 +289,30 @@ bool Navigator::Impl::check_redirect_policy(const std::string & original_url, co
     if (redirects.policy == RedirectPolicy::None)
         return false;
 
-    auto orig = parse_navigator_url(original_url);
-    auto tgt = parse_navigator_url(target_url);
+    const auto orig = decode_navigator_url(original_url);
+    const auto tgt = decode_navigator_url(target_url);
+    if (!orig || !tgt)
+        return false;
 
     if (redirects.policy == RedirectPolicy::SameHost)
-        return orig.host == tgt.host;
+        return orig->host == tgt->host;
 
     // the last two labels of an address are no domain
-    if (sihd::net::ip::is_valid_ip(orig.host) || sihd::net::ip::is_valid_ip(tgt.host))
-        return orig.host == tgt.host;
+    if (sihd::net::ip::is_valid_ip(orig->host) || sihd::net::ip::is_valid_ip(tgt->host))
+        return orig->host == tgt->host;
 
-    return registrable_domain(orig.host) == registrable_domain(tgt.host);
+    return registrable_domain(orig->host) == registrable_domain(tgt->host);
 }
 
 Result<std::vector<std::string>> Navigator::Impl::check_target(const std::string & url) const
 {
-    if (!is_http_url(url))
+    auto parsed = decode_navigator_url(url);
+    SIHD_UNEXPECTED_RETURN(parsed);
+    if (parsed->scheme != "http" && parsed->scheme != "https")
         return std::unexpected(Error(invalid_argument, "Navigator: only http and https URLs are allowed: {}", url));
     if (!ssrf_guard)
         return std::vector<std::string> {};
-    auto addresses = sihd::net::ip::public_addresses(parse_navigator_url(url).host);
+    auto addresses = sihd::net::ip::public_addresses(parsed->host);
     if (!addresses)
         return std::unexpected(Error(permission_denied, "SSRF guard blocked a request to a private host: {}", url));
     return addresses;

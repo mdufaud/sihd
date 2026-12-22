@@ -1,3 +1,5 @@
+#include <array>
+
 #include <gtest/gtest.h>
 
 #include <sihd/util/DynMessage.hpp>
@@ -81,12 +83,12 @@ TEST_F(TestMessage, test_dynmessage)
 
     EXPECT_TRUE(msg1.add_rule("active", [](DynMessage & msg, const IMessageField & ifield) {
         const MessageField & field = dynamic_cast<const MessageField &>(ifield);
-        msg.hide_field("str", !field.read_value<bool>(0));
+        return msg.hide_field("str", !field.read_value<bool>(0));
     }));
 
     EXPECT_TRUE(msg1.add_rule("size", [](DynMessage & msg, const IMessageField & ifield) {
         const MessageField & field = dynamic_cast<const MessageField &>(ifield);
-        msg.find<MessageField>("str")->field_resize(field.read_value<int>(0));
+        return msg.find<MessageField>("str")->field_resize(field.read_value<int>(0));
     }));
 
     EXPECT_TRUE(msg1.finish());
@@ -319,5 +321,30 @@ TEST_F(TestMessage, test_message_for_each_record)
     EXPECT_TRUE(msg.for_each_record({}, [](const Message &) { ADD_FAILURE(); }));
     records.pop_back();
     EXPECT_FALSE(msg.for_each_record(records, [](const Message &) { ADD_FAILURE(); }));
+}
+
+TEST_F(TestMessage, test_dynmessage_rule_refuses_the_message)
+{
+    constexpr int max_size = 32;
+    DynMessage msg("msg-refused");
+
+    ASSERT_TRUE(msg.add_field<bool>("active"));
+    ASSERT_TRUE(msg.add_field<int>("size"));
+    ASSERT_TRUE(msg.add_field<char>("str", 5));
+    ASSERT_TRUE(msg.add_rule("size", [](DynMessage & msg, const IMessageField & ifield) {
+        const int size = dynamic_cast<const MessageField &>(ifield).read_value<int>(0);
+        return size <= max_size && msg.find<MessageField>("str")->field_resize(size);
+    }));
+    ASSERT_TRUE(msg.finish());
+
+    // large enough for both sizes: only the rule can stop the read
+    std::array<uint8_t, 128> buffer {};
+    auto *packet = reinterpret_cast<DynPacket *>(buffer.data());
+
+    packet->size = max_size;
+    EXPECT_TRUE(msg.field_read_from(buffer.data(), buffer.size()));
+
+    packet->size = max_size + 1;
+    EXPECT_FALSE(msg.field_read_from(buffer.data(), buffer.size()));
 }
 } // namespace test

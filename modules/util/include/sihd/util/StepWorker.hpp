@@ -31,7 +31,7 @@ class StepWorker: public Worker,
         virtual void pause_worker();
         virtual void resume_worker();
 
-        Duration nano_sleep_time() const { return _sleep_time; }
+        Duration nano_sleep_time() const;
         double frequency() const;
 
     protected:
@@ -47,7 +47,7 @@ class StepWorker: public Worker,
         Callback _callback_setup;
         Callback _callback_teardown;
 
-        Waitable _pause_waitable;
+        mutable Waitable _pause_waitable;
         Waitable _sleep_waitable;
 };
 

@@ -90,6 +90,8 @@ TEST_F(TestHttpServerWebsocketUpgrade, test_websocket_upgrade_checks_origin)
     EXPECT_EQ(ws_upgrade(loopback_port(3002), "/", "proto-two", "Origin: http://evil.example\r\n"), "");
     EXPECT_EQ(ws_upgrade(loopback_port(3002), "/", "proto-two", "Origin: http://localhost:9\r\n"), "");
     EXPECT_EQ(ws_upgrade(loopback_port(3002), "/", "proto-two", "Origin: null\r\n"), "");
+    EXPECT_EQ(ws_upgrade(loopback_port(3002), "/", "proto-two", "Origin: http://localhost:99999\r\n"), "");
+    EXPECT_EQ(ws_upgrade(loopback_port(3002), "/", "proto-two", "Origin: http://localhost\r\n", "localhost:99999"), "");
 }
 
 TEST_F(TestHttpServerWebsocketUpgrade, test_websocket_upgrade_same_origin_needs_a_literal_host)

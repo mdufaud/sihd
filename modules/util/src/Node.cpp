@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/NamedFactory.hpp>
 #include <sihd/util/Node.hpp>
@@ -123,7 +125,11 @@ Result<void> Node::add_child(const std::string & name, Named *child, bool owners
                                      child->full_name()));
     if (ownership)
     {
-        if (this->has_ownership(child))
+        // scanned by pointer only for a child already parented here: it may sit under an alias
+        const bool owned = child->parent() == this && std::ranges::any_of(_children_map, [child](const auto & pair) {
+                               return pair.second->obj == child && pair.second->ownership;
+                           });
+        if (owned)
             return std::unexpected(Error(already_exists, "'{}' already owns '{}'", this->full_name(), child->name()));
         if (child->parent() != nullptr && child->parent() != this)
             return std::unexpected(Error(invalid_argument,

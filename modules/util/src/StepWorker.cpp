@@ -44,13 +44,22 @@ bool StepWorker::set_frequency(double frequency)
         SIHD_LOG(error, "StepWorker: frequency {} cannot be negative", frequency);
         return false;
     }
+    // under the pause guard: the worker copies _sleep_time under it before each wait
+    auto lock = _pause_waitable.guard();
     _sleep_time = Duration(time::freq(frequency));
     return true;
 }
 
 double StepWorker::frequency() const
 {
+    auto lock = _pause_waitable.guard();
     return time::to_hz(_sleep_time);
+}
+
+Duration StepWorker::nano_sleep_time() const
+{
+    auto lock = _pause_waitable.guard();
+    return _sleep_time;
 }
 
 bool StepWorker::run()
@@ -65,7 +74,7 @@ bool StepWorker::run()
     {
         if ((ret = this->step()) == false)
             break;
-        _pause_waitable.wait_for(_sleep_time, [this] { return this->is_worker_started() == false; });
+        _pause_waitable.wait_for(this->nano_sleep_time(), [this] { return this->is_worker_started() == false; });
         _pause_waitable.wait([this] { return _pause == false; });
     }
 

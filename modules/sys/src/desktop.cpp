@@ -25,7 +25,10 @@ Result<void> check_file_exists(ZStringView path)
 
 Result<void> open_uri(ZStringView uri)
 {
-    const std::string scheme = Url::decode(uri).scheme;
+    Url url;
+    auto decoded = url.decode(uri);
+    SIHD_UNEXPECTED_RETURN(decoded);
+    const std::string & scheme = url.scheme;
     // one letter is a windows drive, not a scheme
     if (scheme.size() < 2)
         return std::unexpected(Error(invalid_argument, "not a uri: '{}'", uri));

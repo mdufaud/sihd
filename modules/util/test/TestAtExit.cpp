@@ -43,6 +43,32 @@ struct OrderHandler: public IRunnable
         }
 };
 
+struct SelfRemovingHandler: public IRunnable
+{
+        int & _runs;
+        SelfRemovingHandler(int & runs): _runs(runs) {}
+        bool run() override
+        {
+            ++_runs;
+            atexit::remove_handler(this);
+            return true;
+        }
+};
+
+struct ReplacingHandler: public IRunnable
+{
+        IRunnable *_removed;
+        IRunnable *_added;
+        ReplacingHandler(IRunnable *removed, IRunnable *added): _removed(removed), _added(added) {}
+        bool run() override
+        {
+            atexit::remove_handler(_removed);
+            delete _removed;
+            atexit::add_handler(_added);
+            return true;
+        }
+};
+
 } // namespace
 
 TEST_F(TestAtExit, test_atexit_add_remove)
@@ -107,6 +133,37 @@ TEST_F(TestAtExit, test_atexit_removed_not_fired)
 
     EXPECT_FALSE(fired_a);
     EXPECT_TRUE(fired_b);
+}
+
+TEST_F(TestAtExit, test_atexit_handler_removing_itself_during_the_callback)
+{
+    int runs = 0;
+
+    atexit::install();
+    atexit::add_handler(new SelfRemovingHandler(runs));
+
+    atexit::exit_callback();
+    EXPECT_EQ(runs, 1);
+
+    atexit::exit_callback();
+    EXPECT_EQ(runs, 1);
+}
+
+TEST_F(TestAtExit, test_atexit_handler_replacing_another_during_the_callback)
+{
+    bool removed_ran = false;
+    bool added_ran = false;
+    auto *removed = new RunnableFlag(removed_ran);
+    auto *added = new RunnableFlag(added_ran);
+
+    atexit::install();
+    atexit::add_handler(new ReplacingHandler(removed, added));
+    atexit::add_handler(removed);
+
+    atexit::exit_callback();
+
+    EXPECT_FALSE(removed_ran);
+    EXPECT_TRUE(added_ran);
 }
 
 } // namespace test

@@ -1,4 +1,5 @@
 #include <limits>
+#include <stdexcept>
 
 #include <gtest/gtest.h>
 
@@ -85,6 +86,19 @@ TEST_F(TestTime, test_time_double)
     EXPECT_EQ(time::from_double_milliseconds(123.456), time::ms(123) + time::us(456));
 
     EXPECT_NEAR(time::to_double_milliseconds(time::ms(123) + time::us(456)), 123.456, 0.0001);
+
+    EXPECT_EQ(time::from_double(-1.5), -(time::sec(1) + time::ms(500)));
+    EXPECT_EQ(time::from_double_milliseconds(-123.456), -(time::ms(123) + time::us(456)));
+
+    const time::UnixTime max_seconds = time::sec(std::numeric_limits<time::UnixTime>::max() / time::sec(1));
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_EQ(time::from_double(1e300), max_seconds);
+    EXPECT_EQ(time::from_double(-1e300), -max_seconds);
+    EXPECT_EQ(time::from_double(nan), 0);
+    EXPECT_EQ(time::from_double_milliseconds(1e300), max_seconds);
+    EXPECT_EQ(time::from_double_milliseconds(nan), 0);
+    EXPECT_EQ(time::double_to_tv(nan).tv_sec, 0);
+    EXPECT_EQ(time::double_to_tv(nan).tv_usec, 0);
 }
 
 TEST_F(TestTime, test_time_timeval)

@@ -27,11 +27,13 @@ SIHD_NEW_LOGGER("sihd::http");
 namespace
 {
 
-std::string url_with_parameters(std::string_view url, const std::map<std::string, std::string> & parameters)
+Result<std::string> url_with_parameters(std::string_view url, const std::map<std::string, std::string> & parameters)
 {
     if (parameters.empty())
         return std::string(url);
-    Url parsed(url);
+    Url parsed;
+    auto decoded = parsed.decode(url);
+    SIHD_UNEXPECTED_RETURN(decoded);
     for (const auto & [key, val] : parameters)
         parsed.query_params[key] = val;
     return parsed.encode();
@@ -141,6 +143,9 @@ struct Client::Impl
                                                         : request.set_resolve({}, 0, {});
             SIHD_UNEXPECTED_RETURN(resolved);
 
+            auto target_url = url_with_parameters(url, options.parameters);
+            SIHD_UNEXPECTED_RETURN(target_url);
+
             sihd::curl::Request::ProgressFn on_progress;
             if (options.progress)
             {
@@ -151,7 +156,7 @@ struct Client::Impl
             }
 
             return all_set({request.set_verbose(options.verbose),
-                            request.set_url(url_with_parameters(url, options.parameters)),
+                            request.set_url(*target_url),
                             request.set_header_callback([&response](ArrByteView data) {
                                 const std::string_view line = str::rtrim(
                                     std::string_view((const char *)data.buf(), data.size()));

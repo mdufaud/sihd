@@ -41,7 +41,7 @@ class Value
         std::string str() const;
         bool is_float() const;
         double to_double() const;
-        // the same number held as type: integers truncate a floating value
+        // integers truncate a floating value and saturate it to 64 bits, -1 as unsigned is all ones
         Value cast(Type type) const;
 
         template <typename T>

@@ -96,6 +96,25 @@ TEST_F(TestSynchronizer, test_synchronizer_timeout)
     EXPECT_FALSE(sync.sync(std::chrono::milliseconds(20)));
 }
 
+TEST_F(TestSynchronizer, test_synchronizer_reset_releases_a_parked_waiter)
+{
+    Synchronizer sync;
+    EXPECT_TRUE(sync.init_sync(2));
+    Synchronizer arrived;
+    EXPECT_TRUE(arrived.init_sync(2));
+
+    std::thread waiter([&sync, &arrived] {
+        arrived.sync();
+        EXPECT_TRUE(sync.sync(std::chrono::seconds(5)));
+    });
+    arrived.sync();
+
+    sync.reset();
+    waiter.join();
+
+    EXPECT_EQ(sync.current_sync(), 0);
+}
+
 TEST_F(TestSynchronizer, test_synchronizer_timeout_success)
 {
     constexpr int nthreads = 3;

@@ -184,4 +184,19 @@ TEST_F(TestWorker, test_worker_stop_while_running)
     EXPECT_FALSE(worker.is_worker_running());
     EXPECT_FALSE(worker.is_worker_started());
 }
+
+TEST_F(TestWorker, test_worker_set_method_refused_while_started)
+{
+    BlockingWorker worker;
+    EXPECT_TRUE(worker.start_sync_worker("set-method-worker"));
+    EXPECT_TRUE(wait_for([&] { return worker.running.load(); }));
+
+    EXPECT_THROW(worker.set_method([] { return false; }), std::logic_error);
+    EXPECT_THROW(worker.set_runnable(nullptr), std::logic_error);
+
+    worker.stop_requested = true;
+    EXPECT_TRUE(worker.stop_worker());
+
+    EXPECT_NO_THROW(worker.set_method([] { return true; }));
+}
 } // namespace test

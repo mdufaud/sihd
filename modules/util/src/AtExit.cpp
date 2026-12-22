@@ -16,6 +16,16 @@ bool g_installed = false;
 std::mutex g_runnable_mutex;
 std::list<IRunnable *> g_runnables;
 
+IRunnable *pop_handler()
+{
+    std::lock_guard lock(g_runnable_mutex);
+    if (g_runnables.empty())
+        return nullptr;
+    IRunnable *runnable = g_runnables.front();
+    g_runnables.pop_front();
+    return runnable;
+}
+
 } // namespace
 
 void add_handler(IRunnable *ptr)
@@ -46,7 +56,8 @@ void exit_callback()
 {
     if (g_installed == false)
         return;
-    for (IRunnable *runnable : g_runnables)
+    // popped one by one: a running handler may add or remove others, the lock is never held while it runs
+    while (IRunnable *runnable = pop_handler())
     {
         try
         {
@@ -60,9 +71,10 @@ void exit_callback()
         {
             SIHD_CERR("AtExit: error while running exit handler - non standard exception\n");
         }
+        // a handler adding itself back would stay listed after its deletion
+        remove_handler(runnable);
         delete runnable;
     }
-    g_runnables.clear();
 }
 
 bool install()

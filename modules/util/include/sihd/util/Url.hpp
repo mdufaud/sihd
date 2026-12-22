@@ -5,6 +5,8 @@
 #include <string>
 #include <string_view>
 
+#include <sihd/util/Result.hpp>
+
 namespace sihd::util
 {
 
@@ -13,11 +15,11 @@ namespace sihd::util
 struct Url
 {
         Url() = default;
-        // parse a URI string into components (same as Url::decode)
+        // for a url the program writes: throws std::runtime_error where decode() fails
         explicit Url(std::string_view url);
 
-        // string -> Url: split a URI string into its components
-        static Url decode(std::string_view url);
+        // string -> Url: invalid_argument when the port is no port number, a failure keeps the url
+        Result<void> decode(std::string_view url);
         // Url -> string: rebuild the URI string from the components
         std::string encode() const;
 

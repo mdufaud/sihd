@@ -4,6 +4,7 @@
 #include <expected>
 #include <optional>
 #include <queue>
+#include <stdexcept>
 
 #include <sihd/util/Result.hpp>
 #include <sihd/util/Waitable.hpp>
@@ -105,12 +106,16 @@ class SafeQueue
         T front() const
         {
             auto lock = _waitable.guard();
+            if (_queue.empty())
+                throw std::out_of_range("queue is empty");
             return _queue.front();
         }
 
         T back() const
         {
             auto lock = _waitable.guard();
+            if (_queue.empty())
+                throw std::out_of_range("queue is empty");
             return _queue.back();
         }
 

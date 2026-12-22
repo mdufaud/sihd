@@ -1,4 +1,5 @@
 #include <sihd/util/ABlockingService.hpp>
+#include <sihd/util/ScopedModifier.hpp>
 
 namespace sihd::util
 {
@@ -46,12 +47,9 @@ bool ABlockingService::do_start()
         auto lock = _waitable.guard();
         this->_ready = false;
     }
-    _running_thread = std::this_thread::get_id();
-    _running = true;
-    const bool ret = this->on_start();
-    _running = false;
-    _running_thread = std::thread::id();
-    return ret;
+    ScopedModifier running_thread(_running_thread, std::this_thread::get_id());
+    ScopedModifier running(_running, true);
+    return this->on_start();
 }
 
 bool ABlockingService::do_stop()

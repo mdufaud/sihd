@@ -25,6 +25,7 @@ class Worker: protected IRunnable
         Worker(std::function<bool()> method);
         ~Worker();
 
+        // both throw std::logic_error while the worker is started: the method may be executing
         void set_method(std::function<bool()> method);
         void set_runnable(IRunnable *runnable);
         virtual bool start_worker(std::string_view name);

@@ -342,8 +342,11 @@ void Scheduler::pause()
         _paused = true;
         _paused_time_at = this->now();
     }
-    // wake a worker sleeping toward a far deadline so it joins the pause wait promptly
-    _waitable_task.notify();
+    {
+        // under the guard: a worker may sit between the deadline predicate and its sleep
+        auto lock = _waitable_task.guard();
+        _waitable_task.notify();
+    }
 }
 
 void Scheduler::_resume_tasks()

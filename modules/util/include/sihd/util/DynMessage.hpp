@@ -15,7 +15,8 @@ namespace sihd::util
 class DynMessage: public Message
 {
     public:
-        using RuleCallback = std::function<void(DynMessage &, const IMessageField &)>;
+        // false refuses the message and stops the read
+        using RuleCallback = std::function<bool(DynMessage &, const IMessageField &)>;
 
         DynMessage(const std::string & name, sihd::util::Node *parent = nullptr);
         virtual ~DynMessage() = default;
@@ -32,6 +33,7 @@ class DynMessage: public Message
         bool remove_rule(const std::string & field_name, size_t rule_id);
         bool remove_rules(const std::string & field_name);
 
+        // false only when the message has no such field
         bool hide_field(const std::string & name, bool active);
 
         void reset();
@@ -46,7 +48,7 @@ class DynMessage: public Message
 
     private:
         bool _is_hidden(const IMessageField *field) const;
-        void _play_rules(const std::string & name, const IMessageField *field);
+        bool _play_rules(const std::string & name, const IMessageField *field);
 
         size_t _next_rule_id;
         size_t _total_dyn_size;

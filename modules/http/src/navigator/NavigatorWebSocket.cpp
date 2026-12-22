@@ -169,7 +169,9 @@ Result<std::string> Navigator::Impl::ws_proxy_address()
 
 Result<void> Navigator::Impl::ws_do_connect(std::string_view url, ZStringView protocol)
 {
-    Url parsed(url);
+    Url parsed;
+    auto decoded = parsed.decode(url);
+    SIHD_UNEXPECTED_RETURN(decoded);
     str::to_lower(parsed.scheme);
     if (parsed.scheme != "ws" && parsed.scheme != "wss" && parsed.scheme != "http" && parsed.scheme != "https")
     {

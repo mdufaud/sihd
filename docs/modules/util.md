@@ -37,7 +37,7 @@
 
 ### Threads and scheduling
 
-- `Worker`: runs a method or `IRunnable` on a thread (`start_worker`, `start_sync_worker`, `stop_worker`, `set_runnable`, `set_method`).
+- `Worker`: runs a method or `IRunnable` on a thread (`start_worker`, `start_sync_worker`, `stop_worker`, `set_runnable`, `set_method`: both throw `std::logic_error` while the worker is started).
 - `StepWorker`: `Worker` that calls its runnable at a fixed frequency (`set_frequency`, `frequency`, `pause_worker`, `resume_worker`, `set_callback_setup`, `set_callback_teardown`).
 - `ThreadPool`: fixed-size pool; `add_job` returns a `std::future`, `complete_all_jobs`, `wait_all_jobs`, `remaining_jobs`, `stats`.
 - `IRunnable`, `Runnable`: interface and wrapper for a `bool run()` unit of work (from a function, a method, or another `IRunnable`).
@@ -98,8 +98,8 @@
 - `Named`: object with a name and an optional parent. `name`, `full_name`, `parent`, `root`, `find` (dotted paths such as `parent.child` and `..`), `set_parent`, ownership flags.
 - `Node`: `Named` with children. `add_child` (with or without ownership), `get_child`, `remove_child`, `has_ownership`, `execute_children`, `add_link` and `resolve_link` for named links, `tree_str`. `resolve_links` adds each link as a non-owned child (`is_link`); a missing target makes the target's parent resolve its own links first, up to `SIHD_NODE_MAX_LINK_RECURSION`, then the virtual `on_links_resolved()` runs, where a subclass creates what derives from its links.
 - `NamedFactory`: `SIHD_REGISTER_FACTORY(Class)` registers a class for lookup by name; `create_from_factory_table` resolves a class name.
-- `Value`: type-tagged scalar (`Value(T)`, `compare`, `compare_double_epsilon`, `to_double`, `str`, `from_*_string` parsers).
-- `Message`, `DynMessage`: `Node` holding typed `MessageField`s with a byte layout (`add_field`, `get`, `set`, `from_bytes`, `finish`), byte fields read as a view with `get_bytes` and written with `set_bytes` (a shorter write keeps the bytes past it), and `for_each_record(records, callback)` reading a buffer of records of the message back to back (`false` when its size is not a multiple of the message size); `DynMessage` adds per-field rules and hidden fields (`add_rule`, `hide_field`, `reset`).
+- `Value`: type-tagged scalar (`Value(T)`, `compare`, `compare_double_epsilon`, `to_double`, `str`, `from_*_string` parsers, `cast` to another type).
+- `Message`, `DynMessage`: `Node` holding typed `MessageField`s with a byte layout (`add_field`, `get`, `set`, `from_bytes`, `finish`), byte fields read as a view with `get_bytes` and written with `set_bytes` (a shorter write keeps the bytes past it), and `for_each_record(records, callback)` reading a buffer of records of the message back to back (`false` when its size is not a multiple of the message size); `DynMessage` adds per-field rules, whose callback returns false to refuse the message and stop the read, and hidden fields (`add_rule`, `hide_field`, `reset`); `hide_field` returns `false` only when the message has no such field, so a rule can return it.
 - `MessageField`, `IMessageField`: one typed field, scalar or array (`build_array`, `read_value`, `write_value`, `field_read_from`, `field_write_to`).
 - `Provider<Container>`, `VectorProvider`, `ListProvider`, `SetProvider`, `DequeProvider`, `ArrayProvider`, `FunctionProvider`, `IProvider<T>`: pull-style sources of values (`provide`, `providing`).
 - `IReader`, `IReaderTimestamp`, `IWriter`, `IWriterTimestamp`: byte-stream interfaces, with variants carrying a `Timestamp`.
@@ -120,7 +120,7 @@
   - Escapes and enclosures: `unquote`, `remove_escape_char`, `remove_enclosing`, `find_char_not_escaped`, `escape_xml`.
   - Search and output: `search` (matches a selection string against a list), `print`, `println`, `generate_random`, `generate_random_printable`.
 - `ZStringView`: a `std::string_view` guaranteed NUL-terminated, built from a literal, a `std::string` or a `const char *`, never from a `std::string_view` (`c_str`, `view`). C api wrappers (`sys::linux_::dbus`, `fs::read_all`) take it, and their string constants are `constexpr ZStringView`.
-- `Url`: parsed URL components (`scheme`, `userinfo`, and others) with `decode`, `encode`, `str_encode`, `str_decode`.
+- `Url`: parsed URL components (`scheme`, `userinfo`, and others) with `decode`, `encode`, `str_encode`, `str_decode`. `decode(text)` returns a `Result` for a text from outside (config, network): `invalid_argument` when the port is not a number up to 65535, and the url is kept. The constructor is for a url the program writes and throws `std::runtime_error` instead.
 - `Regex`: PCRE2 pattern compiled by `compile(pattern, Mode)` or the constructor taking them (it throws `std::runtime_error`), then `matches`, `find_all`, `replace_all` returning `Result` (`not_initialized` before a compile).
 - `mime.hpp`: MIME type constants and matching (`compatible`, `match_offered`, `best_match`).
 - `locale.hpp`: `create_locale` and `normalize_locale_name` for a `std::locale` from a name.

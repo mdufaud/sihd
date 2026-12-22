@@ -79,15 +79,22 @@ void DynMessage::reset()
     _hidden_fields.clear();
 }
 
-void DynMessage::_play_rules(const std::string & name, const IMessageField *field)
+bool DynMessage::_play_rules(const std::string & name, const IMessageField *field)
 {
     const auto it = _rules.find(name);
     if (it == _rules.end())
-        return;
+        return true;
     // callbacks may add or remove rules on this field
     const auto entries = it->second;
     for (const auto & [id, callback] : entries)
-        callback(*this, *field);
+    {
+        if (callback(*this, *field) == false)
+        {
+            SIHD_LOG(error, "DynMessage: a rule on field '{}' refused the message", name);
+            return false;
+        }
+    }
+    return true;
 }
 
 bool DynMessage::field_read_from(const void *buffer, size_t size)
@@ -115,7 +122,8 @@ bool DynMessage::field_read_from(const void *buffer, size_t size)
         if (!field->field_read_from((uint8_t *)buffer + current, field->field_byte_size()))
             return false;
 
-        this->_play_rules(name, field);
+        if (this->_play_rules(name, field) == false)
+            return false;
         current += field->field_byte_size();
         _total_dyn_size = current;
     }
@@ -158,9 +166,10 @@ bool DynMessage::hide_field(const std::string & name, bool active)
         return false;
     }
     if (active)
-        return _hidden_fields.insert(it->second).second;
+        _hidden_fields.insert(it->second);
     else
-        return _hidden_fields.erase(it->second) > 0;
+        _hidden_fields.erase(it->second);
+    return true;
 }
 
 bool DynMessage::_is_hidden(const IMessageField *field) const

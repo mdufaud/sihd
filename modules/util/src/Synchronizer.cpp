@@ -29,10 +29,14 @@ bool Synchronizer::init_sync(int32_t total)
 
 void Synchronizer::reset()
 {
-    _total_sync_round.fetch_add(1);
-    _sync_count = 0;
+    {
+        // under the guard: a waiter parked on the round predicate must not miss this mutation
+        auto lock = _waitable.guard();
+        _total_sync_round.fetch_add(1);
+        _sync_count = 0;
+        _wanted_count = 0;
+    }
     _waitable.notify_all();
-    _wanted_count = 0;
 }
 
 void Synchronizer::sync()

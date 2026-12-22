@@ -66,6 +66,20 @@ TEST_F(TestDynMessage, test_dynmessage_hide_field)
     EXPECT_TRUE(msg.hide_field("b", false));
 }
 
+TEST_F(TestDynMessage, test_dynmessage_hide_field_fails_only_without_the_field)
+{
+    DynMessage msg("test");
+    EXPECT_TRUE(msg.add_field<int>("a"));
+    EXPECT_TRUE(msg.finish());
+
+    EXPECT_TRUE(msg.hide_field("a", false));
+    EXPECT_TRUE(msg.hide_field("a", true));
+    EXPECT_TRUE(msg.hide_field("a", true));
+
+    EXPECT_FALSE(msg.hide_field("missing", true));
+    EXPECT_FALSE(msg.hide_field("missing", false));
+}
+
 TEST_F(TestDynMessage, test_dynmessage_clone)
 {
     DynMessage msg("test");
@@ -89,7 +103,10 @@ TEST_F(TestDynMessage, test_dynmessage_rule_callback)
     EXPECT_TRUE(msg.finish());
 
     int callback_count = 0;
-    EXPECT_TRUE(msg.add_rule("val", [&callback_count](DynMessage &, const IMessageField &) { ++callback_count; }));
+    EXPECT_TRUE(msg.add_rule("val", [&callback_count](DynMessage &, const IMessageField &) {
+        ++callback_count;
+        return true;
+    }));
 
     int data = 42;
     EXPECT_TRUE(msg.field_read_from(&data, sizeof(data)));
@@ -152,8 +169,14 @@ TEST_F(TestDynMessage, test_dynmessage_rule_stable_ids)
 
     int count_a = 0;
     int count_b = 0;
-    const auto id_a = msg.add_rule("val", [&count_a](DynMessage &, const IMessageField &) { ++count_a; });
-    const auto id_b = msg.add_rule("val", [&count_b](DynMessage &, const IMessageField &) { ++count_b; });
+    const auto id_a = msg.add_rule("val", [&count_a](DynMessage &, const IMessageField &) {
+        ++count_a;
+        return true;
+    });
+    const auto id_b = msg.add_rule("val", [&count_b](DynMessage &, const IMessageField &) {
+        ++count_b;
+        return true;
+    });
     ASSERT_TRUE(id_a.has_value());
     ASSERT_TRUE(id_b.has_value());
 

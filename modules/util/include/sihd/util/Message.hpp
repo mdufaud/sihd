@@ -97,7 +97,7 @@ class Message: public Node,
         bool _assign_field_array(IMessageField *field);
         const MessageField *_require_field(const std::string & name) const;
 
-        size_t __assign_arr_at;
+        size_t _assign_arr_at;
 };
 
 } // namespace sihd::util

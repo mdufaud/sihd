@@ -1458,9 +1458,12 @@ int stopping_enclose_of(int c)
 
 bool is_escaped_char(const char *str, int index, int escape)
 {
-    const bool is_escaped = index > 0 && str[index - 1] == escape;
-    const bool is_escape_escaped = index > 1 && str[index - 2] == escape;
-    return is_escaped && !is_escape_escaped;
+    if (index <= 0)
+        return false;
+    const std::string_view before(str, index);
+    const size_t last = before.find_last_not_of(static_cast<char>(escape));
+    const size_t nb_escape = last == std::string_view::npos ? before.size() : before.size() - 1 - last;
+    return nb_escape % 2 == 1;
 }
 
 int find_char_not_escaped(std::string_view view, int char_to_find, int escape)

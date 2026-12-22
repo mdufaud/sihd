@@ -36,8 +36,9 @@ void fuzz_percent_encoding(FuzzedDataProvider & provider)
 void fuzz_decode(FuzzedDataProvider & provider)
 {
     const test::ExactText text(provider.ConsumeRandomLengthString(256));
-    const Url url = Url::decode(text);
-    (void)url.encode();
+    Url url;
+    if (url.decode(text))
+        (void)url.encode();
 }
 
 std::string percent_encode(std::string_view text)
