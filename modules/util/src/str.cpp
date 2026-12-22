@@ -992,6 +992,28 @@ std::string escape_xml(std::string_view text)
     return replace(text, {{"&", "&amp;"}, {"<", "&lt;"}, {">", "&gt;"}, {"\"", "&quot;"}, {"'", "&apos;"}});
 }
 
+std::string escape_control(std::string_view text)
+{
+    std::string escaped;
+    escaped.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i)
+    {
+        const auto byte = static_cast<unsigned char>(text[i]);
+        const auto next = static_cast<unsigned char>(i + 1 < text.size() ? text[i + 1] : 0);
+        // U+0080 to U+009F are control characters too: 0xc2 then the code in utf8
+        if (byte == 0xc2 && next >= 0x80 && next <= 0x9f)
+        {
+            fmt::format_to(std::back_inserter(escaped), "\\xc2\\x{:02x}", next);
+            ++i;
+        }
+        else if (byte < 0x20 || byte == 0x7f)
+            fmt::format_to(std::back_inserter(escaped), "\\x{:02x}", byte);
+        else
+            escaped.push_back(text[i]);
+    }
+    return escaped;
+}
+
 char num_to_char(size_t num)
 {
     if (num >= 36)

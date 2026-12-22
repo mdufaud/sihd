@@ -1450,6 +1450,21 @@ TEST_F(TestStr, test_str_escape_xml)
     EXPECT_EQ(str::escape_xml(""), "");
 }
 
+TEST_F(TestStr, test_str_escape_control)
+{
+    EXPECT_EQ(str::escape_control(""), "");
+    EXPECT_EQ(str::escape_control("héllo wörld €"), "héllo wörld €");
+    EXPECT_EQ(str::escape_control("a\r\nb\tc\x7f"), "a\\x0d\\x0ab\\x09c\\x7f");
+    EXPECT_EQ(str::escape_control("\x1b]0;title\x07"), "\\x1b]0;title\\x07");
+    EXPECT_EQ(str::escape_control(std::string_view("a\0b", 3)), "a\\x00b");
+    // U+009B, the one byte form of ESC [
+    EXPECT_EQ(str::escape_control("\xc2\x9b"
+                                  "2J"),
+              "\\xc2\\x9b2J");
+    EXPECT_EQ(str::escape_control("\xc2\xa9"), "\xc2\xa9");
+    EXPECT_EQ(str::escape_control("cut \xc2"), "cut \xc2");
+}
+
 TEST_F(TestStr, test_str_from_hex)
 {
     auto bytes = str::from_hex("68656C6c6f00ff");
