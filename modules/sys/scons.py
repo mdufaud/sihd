@@ -55,7 +55,10 @@ if builder.build_platform == "windows":
 else:
     test_sources += Glob('test/linux/*.cpp')
 
-test = env.build_test(test_sources, libs = [sihd_sys_libname])
+# test/linux/FakeGpioChip.cpp serves a fake gpio chip under umockdev-wrapper when umockdev is installed
+test_env = env.Clone()
+test_env.Append(**env.app().find_umockdev(env))
+test = test_env.build_test(test_sources, libs = [sihd_sys_libname])
 env.export_test(includes = ['test/linux'])
 env.build_bench(Glob('bench/*.cpp'), libs = [sihd_sys_libname])
 

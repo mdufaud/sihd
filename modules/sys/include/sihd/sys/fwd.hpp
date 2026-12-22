@@ -35,6 +35,7 @@ class ProcessMonitor;
 class Pty;
 class SecretStore;
 class Semaphore;
+class SerialPort;
 class SharedMemory;
 class SigHandler;
 #if !defined(__SIHD_WINDOWS__)
@@ -54,6 +55,7 @@ class CpuUsage;
 namespace linux_
 {
 class EventFd;
+class GpioLine;
 class TimerFd;
 } // namespace linux_
 

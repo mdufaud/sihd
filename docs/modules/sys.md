@@ -66,6 +66,7 @@ The `sys` module wraps operating-system facilities behind typed C++ APIs: files 
 - `Poll`: observable blocking service that waits for file descriptor readiness: `set_read_fd`, `set_write_fd`, `rm_read_fd`, `rm_write_fd`, `set_timeout`, `poll`, `events`.
 - `EventPoll`: the `Poll` api where the fds can change during the wait and `stop()` / `request_stop()` end the wait at once. `epoll` with an eventfd wake up on Linux (a pipe on emscripten 6+, from a pthread), `WSAPoll` with a loopback wake up socket on Windows (a spawned process does not inherit it). The constructor throws when the platform poller cannot be created; only the service loop (`start()`) logs. `set_read_fd` returns false for a fd the platform cannot watch (a regular file with epoll), or a new fd past `set_limit` (no limit by default). Used by `TcpServer` (clients added from sender threads) and the Linux `SigWatcher` (waits without a timeout).
 - `Pty`: pseudo-terminal abstraction; `create` returns the platform implementation: `set_shell`, `set_args`, `set_env`, `set_size`, `spawn`, `read`, `write`, `resize`, `send_eof` (the terminal EOF character, the child keeps its output; a program that switches the terminal to raw mode after it, as readline does at start, never sees it: send it once the program shows its prompt), `wait`, `terminate`. Check `Pty::is_supported()` first.
+- `SerialPort`: serial port (UART, USB adapter, `COM` port): `open(path, Settings)` with the baud rate, data bits, parity, stop bits and flow control (115200 8N1 by default), `read`, `write`, `drain`, `discard`, `pollable_fd` (`not_supported` on Windows). Refuses a port another program holds with `would_block`. See [Serial port and GPIO](#serial-port-and-gpio).
 - `StreamCapture`: captures everything written to a `FILE *` (for example stdout) and returns it with `str()`.
 
 ### Dynamic loading
@@ -125,6 +126,7 @@ Every header in `sihd/sys/linux/` raises a compile error on other platforms.
 - `linux_::limit`: resource limits: `get` and `set` for a `Resource` (rlimit).
 - `linux_::EventFd`: eventfd counter: `open`, `notify`, `read`, `fd`.
 - `linux_::TimerFd`: timerfd: `open`, `set(initial, period)`, `disarm`, `wait`, `fd`.
+- `linux_::GpioLine`: one line of a gpio chip (`/dev/gpiochipN`, Linux 5.11 or later): `open_input` (bias, debounce, edges), `open_output` (push-pull, open drain, open source), `read`, `write`, `wait_edge`, `fd`, see [Serial port and GPIO](#serial-port-and-gpio).
 
 ### Windows only (`sihd/sys/windows/`, namespace `sihd::sys::windows_`)
 
@@ -251,6 +253,76 @@ int main()
 ```
 
 Adapted from `modules/sys/test/linux/TestPowerInhibitor.cpp`, `TestSleepWatcher.cpp`, `TestSecretService.cpp`, `TestDesktopPortal.cpp` and `TestNetwork.cpp`.
+
+## Serial port and GPIO
+
+`SerialPort` opens `/dev/ttyUSB0`, `/dev/ttyACM0` or `COM3` with its `Settings` and moves raw bytes: nothing is translated, echoed or interpreted. `linux_::GpioLine` holds one line of a gpio chip through the kernel character device, without libgpiod. Both return a `Result` and never log.
+
+- A negative timeout waits forever, zero does not wait. `read` returns as soon as some bytes arrived, not once the buffer is full. A `write` that times out after a part of its bytes returns their number.
+- `SerialPort` accepts any baud rate the adapter can produce. The port is read back after its configuration: a rate more than 2 percent away, or a parity, data bits, stop bits or flow control the driver ignored, is `not_supported` (Windows drivers refuse them on their own).
+- `pollable_fd` (serial) and `fd` (gpio line with edges) go in a `Poll` or an `EventPoll`.
+- A line is `active` or not: with `active_low`, 0 volt reads active and an active output drives 0 volt.
+- `wait_edge` returns the oldest edge first, with the time of the interrupt in the clock of `Timestamp`. A jump of `sequence` means the kernel queue overflowed.
+- Closing an output releases the line: the chip decides whether it keeps its level.
+- The serial port needs the group of its node (`dialout` or `uucp`), the gpio chip often root or a udev rule.
+
+| Failure | Code |
+|---|---|
+| Baud rate of 0, data bits out of 5 to 8, 5 data bits with 2 stop bits | `invalid_argument` |
+| Gpio consumer above 31 characters, debounce negative or above 2^32 - 1 microseconds (about 71 minutes) | `invalid_argument` |
+| Path that is not a serial port or not a gpio chip, line past the last one, `write` on an input, `wait_edge` without edge | `invalid_argument` |
+| No such port or chip | `not_found` |
+| No right on the port or the chip | `permission_denied` |
+| Port or line held by another program | `would_block` |
+| Settings the port cannot apply, line that cannot detect edges or debounce | `not_supported` |
+| Every call on a platform without serial port or gpio, such as the web | `not_supported` |
+| `open` of a port nothing answers behind, such as `/dev/ttyS5` without its hardware | `io_error` |
+| Adapter unplugged while open | `closed` |
+| `open` of an instance already open | `already_exists` |
+| Any other call before `open` | `not_initialized` |
+
+Limits: on Linux programs hold a port with `flock` or `TIOCEXCL`. `open` checks both, then takes both: a program that uses neither is not seen. On Windows, a port the user has no right on also returns `would_block`: the system gives one error for both.
+
+```cpp
+#include <array>
+#include <chrono>
+#include <string>
+
+#include <sihd/sys/SerialPort.hpp>
+#include <sihd/sys/linux/GpioLine.hpp>
+
+using namespace sihd::sys;
+using namespace std::chrono_literals;
+
+int main()
+{
+    SerialPort port;
+    auto opened = port.open("/dev/ttyUSB0", {.baud_rate = 9600});
+    if (!opened)
+        return 1;
+
+    const std::string command = "AT\r\n";
+    auto written = port.write(command, 1s);
+    std::array<char, 256> buffer {};
+    auto received = port.read(buffer.data(), buffer.size(), 1s);
+    if (!written || !received)
+        return 1;
+
+    linux_::GpioLine button;
+    auto requested = button.open_input("/dev/gpiochip0",
+                                       17,
+                                       {.active_low = true,
+                                        .bias = linux_::GpioLine::Bias::pull_up,
+                                        .edge = linux_::GpioLine::Edge::rising,
+                                        .debounce = 10ms});
+    if (!requested)
+        return 1;
+    auto press = button.wait_edge(30s);
+    return press ? 0 : 1;
+}
+```
+
+Adapted from `modules/sys/test/linux/TestSerialPortLinux.cpp` and `TestGpioLine.cpp`.
 
 ## D-Bus service
 
@@ -404,6 +476,10 @@ User=echo
 SystemdService=echo.service
 ```
 
+## Testing
+
+On Linux, `make itest m=sys` runs the test binary under `umockdev-wrapper`, as [`usb`](usb.md#testing) does. `test/linux/FakeGpioChip` then serves a fake `/dev/gpiochip0`: `TestGpioLineFake` checks what a line request asks the kernel, reads and writes its value and receives edges. Without `umockdev`, in a cross build or with a sanitizer, these tests skip. `TestSerialPortLinux` uses a pseudo terminal, which has no parity and no wire: parity, flow control and real baud rates need an adapter. On Windows only the `open` errors are tested: `read`, `write`, `drain` and `discard` have no automated test.
+
 ## Scripting
 
-Exposed to Lua (`LuaSysApi`) and Python bindings.
+Exposed to Lua (`LuaSysApi`) and Python bindings. `SerialPort` and `linux_::GpioLine` are not.

@@ -17,6 +17,10 @@ sihd::util::Timestamp deadline_from_now(sihd::util::Duration duration);
 
 int poll_timeout_ms(sihd::util::Timestamp deadline);
 
+// a negative timeout waits forever: it stays as it is, poll takes -1
+sihd::util::Duration remaining_time(sihd::util::Timestamp begin, sihd::util::Duration timeout);
+int poll_milliseconds(sihd::util::Duration timeout);
+
 std::optional<timespec> realtime_deadline(sihd::util::Timestamp begin, sihd::util::Duration timeout);
 
 } // namespace sihd::sys::internal

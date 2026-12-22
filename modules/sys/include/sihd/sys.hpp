@@ -28,6 +28,7 @@
 #include <sihd/sys/Pty.hpp>
 #include <sihd/sys/SecretStore.hpp>
 #include <sihd/sys/Semaphore.hpp>
+#include <sihd/sys/SerialPort.hpp>
 #include <sihd/sys/SharedMemory.hpp>
 #include <sihd/sys/SigHandler.hpp>
 #include <sihd/sys/SigWaiter.hpp>

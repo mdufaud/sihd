@@ -1,5 +1,8 @@
 #include "deadline.hpp"
 
+#include <algorithm>
+#include <limits>
+
 #include <sihd/util/Clocks.hpp>
 #include <sihd/util/time.hpp>
 
@@ -21,12 +24,24 @@ Timestamp deadline_from_now(Duration duration)
 
 int poll_timeout_ms(Timestamp deadline)
 {
-    const time::UnixTime left = deadline - steady_now();
-    if (left <= 0)
-        return 0;
-    const int milliseconds = static_cast<int>(time::to_milli(left));
-    // 1 ms floor: poll(0) would spin.
-    return milliseconds > 0 ? milliseconds : 1;
+    return poll_milliseconds(std::max<Duration>(deadline - steady_now(), Duration(0)));
+}
+
+Duration remaining_time(Timestamp begin, Duration timeout)
+{
+    if (timeout.get() < 0)
+        return timeout;
+    return std::max(timeout - (steady_now() - begin), Duration(0));
+}
+
+int poll_milliseconds(Duration timeout)
+{
+    if (timeout.get() < 0)
+        return -1;
+    const int milliseconds = timeout.milliseconds_int();
+    // rounded up: a truncated timeout would end early, below a millisecond it would not wait at all
+    const bool truncated = timeout.get() % time::milli(1) > 0;
+    return truncated && milliseconds < std::numeric_limits<int>::max() ? milliseconds + 1 : milliseconds;
 }
 
 std::optional<timespec> realtime_deadline(Timestamp begin, Duration timeout)
