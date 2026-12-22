@@ -5,7 +5,7 @@ HTTP and WebSocket server built on libwebsockets, and HTTP client functions and 
 | | |
 |---|---|
 | Depends on | `curl`, `net` |
-| External libraries | libwebsockets, libuv, zlib, openssl |
+| External libraries | libwebsockets, libpsl, libuv, zlib, openssl |
 | Platforms | Linux, Windows (not web or Android) |
 | Build | `make m=http` |
 | Header | `#include <sihd/http/HttpServer.hpp>` |
@@ -51,17 +51,22 @@ HTTP and WebSocket server built on libwebsockets, and HTTP client functions and 
 - `async_get`, `async_post`, `async_put`, `async_del`, `async_options`, `async_patch`, `async_head`: same, returning `std::future`.
 - `RequestOptions`: per-request settings: timeouts, `headers`, `parameters`, basic or digest auth, bearer token, proxy (`ProxyType`), `ResolvePin` (dial vetted addresses without DNS), `max_response_size`, multipart, and a `progress` callback (`Progress`). `RequestOptions::none()` returns defaults.
 - `scheme_is_ssl`, `scheme_port`: scheme helpers.
+- The client functions and `Navigator` speak `http` and `https` only, redirects included. A URL without a scheme is `http`. Another scheme is `not_supported`.
 
 ### Navigator
 
 - `Navigator`: stateful client, non-copyable. Verbs `get`, `post`, `put`, `patch`, `del`, `head`, `options`, `post_multipart`, `download`, `put_file`.
-- `Navigator` session state: `set_header`, `set_cookie` (the domain is required: curl never sends a domain-less cookie to a named host), `cookies`, `save_cookies`, `load_cookies`, `set_basic_auth`, `set_digest_auth`, `set_token_auth`, `form_login` (`FormLoginParams`).
-- `Navigator` transport: `set_timeout`, `set_connect_timeout`, `set_ssl_verify`, `set_http2`, `set_max_response_size`, `set_proxy`, `add_proxy`, `set_proxy_rotation` (`ProxyRotation`), `set_retry`, `set_domain_delay_ms`, `set_user_agent_rotation`.
-- `Navigator` redirects and safety: `set_follow_redirects`, `set_max_redirects`, `set_redirect_policy` (`RedirectPolicy`), `set_ssrf_guard`, `set_cross_origin_headers`.
+- `Navigator` session state: `set_header`, `set_cookie` (the domain is required: curl never sends a domain-less cookie to a named host; a domain given as `https://host` makes a secure cookie), `cookies`, `save_cookies` (writes a file only its owner can read), `load_cookies` (sent with the next request), `set_basic_auth`, `set_digest_auth`, `set_token_auth`, `form_login` (`FormLoginParams`).
+- `Navigator` transport: `set_timeout`, `set_connect_timeout`, `set_ssl_verify`, `set_http2`, `set_max_response_size`, `set_proxy`, `add_proxy`, `set_proxy_rotation` (`ProxyRotation`), `set_retry` (`max_wait_ms` caps each backoff and `Retry-After` wait; 60 s by default, 0 for no cap), `set_domain_delay_ms`, `set_user_agent_rotation`.
+- `Navigator` redirects and safety: `set_follow_redirects`, `set_max_redirects`, `set_redirect_policy` (`RedirectPolicy`; `SameDomain` compares registrable domains with the public suffix list built into `libpsl`, so `a.co.uk` and `b.co.uk` differ), `set_ssrf_guard`, `set_cross_origin_headers`.
 - `Navigator` hooks: `on_before_request` (may edit `RequestInfo`), `on_after_response`, `on_auth_required`.
 - `Navigator` WebSocket client: `ws_connect` (replaces the current connection), `ws_send`, `ws_send_binary`, `ws_close`, `ws_is_connected`, with `on_ws_open`, `on_ws_text`, `on_ws_binary`, `on_ws_close`, `on_ws_peer_close`.
+  - Each message is delivered whole; one over 1 MiB closes the connection with status 1009.
+  - Hooks run on the WebSocket thread. `ws_close` and `ws_connect` called from a hook are done once the hook returns: `ws_connect` then returns before the handshake, and `on_ws_open` tells its success. A hook that throws closes the connection.
+  - `ws_send` only queues: it is safe from another thread.
+  - A URL with a space or a control character is `invalid_argument`. An `https` proxy is `not_supported`.
 - `NavigatorResponse`: `HttpResponse` plus `final_url`, `redirect_history`, `cookies`, `was_method_downgraded`, `redirect_refusal`, `truncated`.
-- `RobotsTxt`: fetch and parse a `robots.txt`; `is_allowed(user_agent, path)`, `crawl_delay`, TTL with `set_ttl`.
+- `RobotsTxt`: fetch and parse a `robots.txt`; `is_allowed(user_agent, path)` (the cache is kept for one base URL), `crawl_delay`, TTL with `set_ttl`.
 - `extract_links`: links from HTML with optional base URL resolution (`ExtractedLink`). Attribute values are decoded: numeric character references and `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`; any other reference stays as written, as in `csrf_extract_from_html`.
 - `csrf_extract_from_html`: finds a CSRF token field in HTML (`CsrfResult`), optionally guided by a hint.
 

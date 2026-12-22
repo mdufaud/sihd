@@ -9,6 +9,7 @@
 #include <queue>
 #include <random>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <vector>
 
@@ -84,6 +85,20 @@ struct Navigator::Impl
                 std::mt19937 rng {std::random_device {}()};
         } rate;
 
+        // what one WebSocket connection is made of, lws keeps pointers on its strings
+        struct WsTarget
+        {
+                std::string protocol;
+                std::string address;
+                std::string host;
+                std::string path;
+                int port = 0;
+                int ssl_flags = 0;
+                // no value: lws takes the proxy of the environment
+                std::optional<std::string> proxy_address;
+                unsigned int proxy_port = 0;
+        };
+
         struct WsState
         {
                 struct Message
@@ -98,11 +113,20 @@ struct Navigator::Impl
 
                 std::unique_ptr<struct lws_context, LwsContextFree> context;
                 struct lws *wsi = nullptr;
+                WsTarget target;
                 sihd::util::Worker worker;
                 sihd::util::Waitable waitable;
                 bool connected = false;
                 bool handshake_done = false;
+                size_t established_count = 0;
+                bool ended = false;
                 std::string connect_error;
+                // the thread running a callback: it cannot join itself nor destroy the context
+                std::atomic<std::thread::id> callback_thread;
+                bool close_requested = false;
+                enum lws_close_status close_status = LWS_CLOSE_STATUS_NORMAL;
+                std::optional<WsTarget> pending;
+                std::string rx_message;
                 std::atomic<bool> stop_requested {false};
                 std::queue<Message> send_queue;
         } ws;
@@ -168,7 +192,14 @@ struct Navigator::Impl
         };
 
         sihd::util::Result<WsProxy> ws_proxy();
+        sihd::util::Result<WsTarget> ws_target(std::string_view url, sihd::util::ZStringView protocol);
         sihd::util::Result<void> ws_do_connect(std::string_view url, sihd::util::ZStringView protocol);
+        sihd::util::Result<void> ws_open_context(WsTarget && target);
+        void ws_close_context();
+        void ws_run();
+        bool ws_close_if_requested(struct lws *wsi);
+        int ws_receive(struct lws *wsi, const char *in, size_t len);
+        bool ws_in_callback() const;
         void ws_disconnect();
         bool ws_queue_message(const void *data, size_t len, bool binary);
 };

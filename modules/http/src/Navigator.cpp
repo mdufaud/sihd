@@ -3,6 +3,7 @@
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/Result.hpp>
 #include <sihd/util/Url.hpp>
+#include <sihd/util/str.hpp>
 
 #include "navigator/NavigatorImpl.hpp"
 
@@ -258,7 +259,16 @@ Result<void> Navigator::set_cookie(std::string_view name, std::string_view value
     // curl files a domain-less cookie where only a request to an ip address looks
     if (domain.empty())
         return std::unexpected(Error(invalid_argument, "a navigator cookie needs a domain"));
-    std::string cookie_line = fmt::format("{}\tTRUE\t/\tFALSE\t0\t{}\t{}", domain, name, value);
+    std::string host(domain);
+    const bool secure = str::to_lower_copy(domain).starts_with("https://");
+    if (secure)
+    {
+        Url url;
+        auto decoded = url.decode(domain);
+        SIHD_UNEXPECTED_RETURN(decoded);
+        host = url.host;
+    }
+    std::string cookie_line = fmt::format("{}\tTRUE\t/\t{}\t0\t{}\t{}", host, secure ? "TRUE" : "FALSE", name, value);
     return _impl->client.add_cookie(cookie_line);
 }
 

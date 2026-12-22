@@ -1,3 +1,5 @@
+#include <libpsl.h>
+
 #include <algorithm>
 
 #include <sihd/curl/utils.hpp>
@@ -36,7 +38,7 @@ long parse_retry_after(std::string_view value)
     if (value.empty())
         return 0;
     if (const auto seconds = str::convert_from_string<long>(value))
-        return *seconds;
+        return std::max(*seconds, 0L);
     if (Timestamp ts; ts.from_str(std::string(value), "%a, %d %b %Y %H:%M:%S GMT"))
     {
         long delta = static_cast<long>((static_cast<int64_t>(ts) - static_cast<int64_t>(Timestamp::now()))
@@ -133,12 +135,12 @@ std::string extract_meta_refresh_url(std::string_view body)
     return url;
 }
 
+// a public suffix (co.uk) or a bare name has none: it only matches itself
 std::string registrable_domain(std::string_view host)
 {
-    auto parts = str::split(host, ".");
-    if (parts.size() <= 2)
-        return std::string(host);
-    return std::string(parts[parts.size() - 2]) + "." + std::string(parts[parts.size() - 1]);
+    const std::string lowered = str::to_lower_copy(host);
+    const char *domain = psl_registrable_domain(psl_builtin(), lowered.c_str());
+    return domain != nullptr ? domain : lowered;
 }
 
 } // namespace
@@ -309,12 +311,16 @@ Result<std::vector<std::string>> Navigator::Impl::check_target(const std::string
     auto parsed = decode_navigator_url(url);
     SIHD_UNEXPECTED_RETURN(parsed);
     if (parsed->scheme != "http" && parsed->scheme != "https")
-        return std::unexpected(Error(invalid_argument, "Navigator: only http and https URLs are allowed: {}", url));
+        return std::unexpected(Error(invalid_argument,
+                                     "Navigator: only http and https URLs are allowed: {}",
+                                     sihd::curl::redact_url(url)));
     if (!ssrf_guard)
         return std::vector<std::string> {};
     auto addresses = sihd::net::ip::public_addresses(parsed->host);
     if (!addresses)
-        return std::unexpected(Error(permission_denied, "SSRF guard blocked a request to a private host: {}", url));
+        return std::unexpected(Error(permission_denied,
+                                     "SSRF guard blocked a request to a private host: {}",
+                                     sihd::curl::redact_url(url)));
     return addresses;
 }
 
@@ -514,7 +520,8 @@ bool Navigator::Impl::follow_location(Walk & walk, const SingleResponse & sr)
     }
     if (origin_of(next_url) != walk.origin && carries_payload(walk.type))
     {
-        walk.redirect_refusal = fmt::format("cross-origin redirect refused for a request with a payload: {}", next_url);
+        walk.redirect_refusal = fmt::format("cross-origin redirect refused for a request with a payload: {}",
+                                            sihd::curl::redact_url(next_url));
         return false;
     }
 
@@ -531,7 +538,12 @@ bool Navigator::Impl::follow_meta_refresh(Walk & walk, const SingleResponse & sr
 
     std::string meta_url = extract_meta_refresh_url(sr.response.content().cpp_str_view());
     if (!meta_url.empty())
-        meta_url = sihd::curl::resolve_url(walk.current_url, meta_url).value_or(std::string());
+    {
+        // resolve_url guesses the scheme from the host name, the client takes http
+        const std::string base = walk.current_url.find("://") == std::string::npos ? "http://" + walk.current_url
+                                                                                   : walk.current_url;
+        meta_url = sihd::curl::resolve_url(base, meta_url).value_or(std::string());
+    }
     if (meta_url.empty() || !this->check_redirect_policy(walk.requested_url, meta_url))
         return false;
 

@@ -105,6 +105,7 @@ class Navigator
         void set_cross_origin_headers(std::vector<std::string> names);
 
         std::map<std::string, std::string> cookies() const;
+        // a domain given as "https://host" makes a secure cookie, never sent over http
         sihd::util::Result<void> set_cookie(std::string_view name, std::string_view value, std::string_view domain);
         sihd::util::Result<void> clear_cookies();
         sihd::util::Result<void> save_cookies(const std::string & path);
@@ -117,7 +118,7 @@ class Navigator
         void set_proxy_rotation(ProxyRotation rotation);
 
         // Retry (max_wait_ms caps each backoff and each Retry-After wait, 0 = no cap)
-        void set_retry(int max_attempts, long initial_backoff_ms = 500, long max_wait_ms = 0);
+        void set_retry(int max_attempts, long initial_backoff_ms = 500, long max_wait_ms = 60'000);
 
         void set_domain_delay_ms(long ms);
 

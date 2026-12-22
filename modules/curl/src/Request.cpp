@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <expected>
 #include <mutex>
+#include <optional>
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -8,6 +9,7 @@
 #include <sihd/curl/HeaderList.hpp>
 #include <sihd/curl/Mime.hpp>
 #include <sihd/curl/Request.hpp>
+#include <sihd/curl/utils.hpp>
 #include <sihd/util/AtExit.hpp>
 #include <sihd/util/Defer.hpp>
 #include <sihd/util/Result.hpp>
@@ -121,13 +123,38 @@ bool get_info(CURL *curl, CURLINFO info, T & value)
     return curl_easy_getinfo(curl, info, &value) == CURLE_OK;
 }
 
+bool has_line_break(std::string_view value)
+{
+    return value.find_first_of(std::string_view("\r\n\0", 3)) != std::string_view::npos;
+}
+
 struct Callbacks
 {
         Request::WriteFn write;
         Request::WriteFn header;
         Request::ReadFn read;
         Request::ProgressFn progress;
+        // what a callback threw: an exception must not unwind curl's C frames
+        std::optional<std::string> failure;
 };
+
+template <typename Fn, typename T>
+T guarded(Callbacks & callbacks, T on_throw, Fn && fn)
+{
+    try
+    {
+        return fn();
+    }
+    catch (const std::exception & error)
+    {
+        callbacks.failure = error.what();
+    }
+    catch (...)
+    {
+        callbacks.failure = "unknown exception";
+    }
+    return on_throw;
+}
 
 template <Request::WriteFn Callbacks::*member>
 size_t data_trampoline(char *ptr, size_t size, size_t nmemb, void *userdata)
@@ -137,7 +164,7 @@ size_t data_trampoline(char *ptr, size_t size, size_t nmemb, void *userdata)
     if (!fn)
         return size * nmemb;
     ArrByteView view((const int8_t *)ptr, size * nmemb);
-    return fn(view) ? size * nmemb : 0;
+    return guarded(*callbacks, size_t {CURL_WRITEFUNC_ERROR}, [&] { return fn(view) ? size * nmemb : 0; });
 }
 
 size_t read_trampoline(char *buffer, size_t size, size_t nmemb, void *userdata)
@@ -146,7 +173,7 @@ size_t read_trampoline(char *buffer, size_t size, size_t nmemb, void *userdata)
     auto *callbacks = static_cast<Callbacks *>(userdata);
     if (!callbacks->read)
         return 0;
-    return callbacks->read(buffer, size * nmemb);
+    return guarded(*callbacks, size_t {CURL_READFUNC_ABORT}, [&] { return callbacks->read(buffer, size * nmemb); });
 }
 
 int progress_trampoline(void *userdata, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow)
@@ -155,7 +182,7 @@ int progress_trampoline(void *userdata, curl_off_t dltotal, curl_off_t dlnow, cu
     if (!callbacks->progress)
         return CURL_PROGRESSFUNC_CONTINUE;
     XferProgress prog {(long)dltotal, (long)dlnow, (long)ultotal, (long)ulnow};
-    return callbacks->progress(prog) ? CURL_PROGRESSFUNC_CONTINUE : 1;
+    return guarded(*callbacks, 1, [&] { return callbacks->progress(prog) ? CURL_PROGRESSFUNC_CONTINUE : 1; });
 }
 
 Result<void> mime_check(CURLcode code, std::string_view what)
@@ -288,6 +315,18 @@ Result<void> Request::set_follow_location(bool on)
     return set_opt(*_impl, CURLOPT_FOLLOWLOCATION, (long)on);
 }
 
+Result<void> Request::set_protocols(const std::string & protocols)
+{
+    auto set = set_opt(*_impl, CURLOPT_PROTOCOLS_STR, protocols.c_str());
+    SIHD_UNEXPECTED_RETURN(set);
+    return set_opt(*_impl, CURLOPT_REDIR_PROTOCOLS_STR, protocols.c_str());
+}
+
+Result<void> Request::set_default_protocol(const std::string & scheme)
+{
+    return set_opt(*_impl, CURLOPT_DEFAULT_PROTOCOL, scheme.c_str());
+}
+
 Result<void> Request::set_resolve(std::string_view host, int port, const std::vector<std::string> & addresses)
 {
     std::unique_ptr<curl_slist, SlistFree> list;
@@ -328,6 +367,8 @@ Result<void> Request::set_connect_timeout(Duration duration)
 
 Result<void> Request::set_user_agent(const std::string & user_agent)
 {
+    if (has_line_break(user_agent))
+        return err(invalid_argument, "line break in the user agent");
     if (user_agent.empty())
         // an empty agent means no header: only a null value clears the option
         return set_opt(*_impl, CURLOPT_USERAGENT, (const char *)nullptr);
@@ -478,6 +519,8 @@ Result<void> Request::set_nobody(bool on)
 
 Result<void> Request::set_custom_request(const std::string & method)
 {
+    if (has_line_break(method))
+        return err(invalid_argument, "line break in the request method");
     _impl->custom_request = method;
     return set_opt(*_impl, CURLOPT_CUSTOMREQUEST, _impl->custom_request.c_str());
 }
@@ -524,7 +567,10 @@ Result<void> Request::save_cookies(const std::string & path)
 Result<void> Request::load_cookies(const std::string & path)
 {
     _impl->cookies_file = path;
-    return set_opt(*_impl, CURLOPT_COOKIEFILE, _impl->cookies_file.c_str());
+    auto file_set = set_opt(*_impl, CURLOPT_COOKIEFILE, _impl->cookies_file.c_str());
+    SIHD_UNEXPECTED_RETURN(file_set);
+    // curl reads the file at the next transfer only, and a reset() before it forgets the file
+    return add_cookie("RELOAD");
 }
 
 Result<void> Request::clear_cookies()
@@ -611,9 +657,15 @@ Result<void> Request::perform()
 {
     if (_impl->curl == nullptr)
         return err(not_initialized, _impl->init_error.empty() ? "no curl handle" : _impl->init_error);
+    _impl->callbacks.failure.reset();
     _impl->code = curl_easy_perform(_impl->curl);
+    if (_impl->callbacks.failure)
+        return err(interrupted, "perform '{}': callback threw: {}", redact_url(_impl->url), *_impl->callbacks.failure);
     if (_impl->code != CURLE_OK)
-        return err(error_from(_impl->code), "perform '{}': {}", _impl->url, curl_easy_strerror(_impl->code));
+        return err(error_from(_impl->code),
+                   "perform '{}': {}",
+                   redact_url(_impl->url),
+                   curl_easy_strerror(_impl->code));
     return {};
 }
 

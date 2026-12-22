@@ -1,12 +1,17 @@
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 #include <gtest/gtest.h>
 
+#include <sihd/crypto/PrivateKey.hpp>
+#include <sihd/http/AWebsocketHandler.hpp>
 #include <sihd/http/HttpServer.hpp>
 #include <sihd/http/HttpStatus.hpp>
 #include <sihd/http/Navigator.hpp>
@@ -18,9 +23,16 @@
 #include <sihd/sys/TmpDir.hpp>
 #include <sihd/sys/fs.hpp>
 #include <sihd/util/Logger.hpp>
+#include <sihd/util/Stopwatch.hpp>
 #include <sihd/util/Waitable.hpp>
 #include <sihd/util/Worker.hpp>
+#include <sihd/util/build.hpp>
 #include <sihd/util/time.hpp>
+
+#if defined(__SIHD_LINUX__)
+# include <sys/resource.h>
+# include <unistd.h>
+#endif
 
 #include "http_test_helpers.hpp"
 
@@ -32,6 +44,105 @@ SIHD_NEW_LOGGER("test");
 using namespace sihd::http;
 using namespace sihd::util;
 using namespace sihd::sys;
+
+namespace
+{
+
+constexpr size_t big_message_size = 10000;
+
+class BigMessageWebsocket: public AWebsocketHandler
+{
+    public:
+        BigMessageWebsocket(IWebsocketConnection & connection): AWebsocketHandler(connection) {}
+
+        void on_text(std::string_view text) override
+        {
+            const size_t size = text == "over the client bound" ? 1024 * 1024 + 1 : big_message_size;
+            (void)this->send(std::string(size, 'a'));
+        }
+};
+
+class BigMessageServer: public HttpServer
+{
+    public:
+        BigMessageServer(): HttpServer("big-message-server")
+        {
+            this->add_websocket<BigMessageWebsocket>("big-message");
+        }
+};
+
+enum class CallbackAction
+{
+    Close,
+    Throw,
+};
+
+void exit_after_ws_callback(CallbackAction action)
+{
+    BasicServerScope<SimpleHttpServer> scope;
+    scope.server.set_root_dir("test/resources/mount_point");
+    scope.start(3003);
+
+    Navigator navigator;
+    allow_local_targets(navigator);
+
+    bool callback_returns = false;
+    Waitable callback_waitable;
+    navigator.on_ws_text = [&](std::string_view) {
+        if (action == CallbackAction::Close)
+            navigator.ws_close();
+
+        {
+            auto callback_lock = callback_waitable.guard();
+            callback_returns = true;
+        }
+        callback_waitable.notify_all();
+
+        if (action == CallbackAction::Throw)
+            throw std::runtime_error("user hook failure");
+    };
+
+    if (!navigator.ws_connect(loopback_url("ws://localhost:3003"), "proto-two") || !navigator.ws_send("hello"))
+        std::_Exit(2);
+    if (!callback_waitable.wait_for(Duration(time::sec(2)), [&] { return callback_returns; }))
+        std::_Exit(3);
+
+    navigator.ws_close();
+    std::_Exit(navigator.ws_is_connected() ? 4 : 0);
+}
+
+#if defined(__SIHD_LINUX__)
+void exit_after_robots_parse_under_memory_limit()
+{
+    constexpr int agents_count = 4000;
+    constexpr int rules_count = 4000;
+    constexpr rlim_t memory_headroom = 256 * 1024 * 1024;
+
+    std::string content;
+    for (int agent = 0; agent < agents_count; ++agent)
+        content += fmt::format("User-agent: bot{}\n", agent);
+    content += "Disallow: /private\n";
+    for (int rule = 0; rule < rules_count; ++rule)
+        content += fmt::format("Allow: /public{}\n", rule);
+
+    std::ifstream statm("/proc/self/statm");
+    rlim_t mapped_pages = 0;
+    statm >> mapped_pages;
+    const rlim_t limit = mapped_pages * sysconf(_SC_PAGESIZE) + memory_headroom;
+    const struct rlimit address_space {limit, limit};
+    if (mapped_pages == 0 || setrlimit(RLIMIT_AS, &address_space) != 0)
+        std::_Exit(2);
+
+    RobotsTxt robots;
+    robots.parse(content);
+
+    const bool first_refused = !robots.is_allowed("bot0", "/private");
+    const bool last_refused = !robots.is_allowed(fmt::format("bot{}", agents_count - 1), "/private");
+    std::_Exit(first_refused && last_refused ? 0 : 1);
+}
+#endif
+
+} // namespace
 
 class TestNavigator: public ::testing::Test
 {
@@ -1071,6 +1182,407 @@ TEST_F(TestNavigator, test_navigator_ws_proxy_auth)
     server.set_service_wait_stop(true);
     server.stop();
     proxy.stop();
+}
+
+TEST_F(TestNavigator, test_robots_txt_agents_of_a_group_share_its_rules)
+{
+#if defined(__SIHD_LINUX__)
+    if constexpr (build::is_run_with_sanitizer)
+        GTEST_SKIP() << "an address space limit does not work with sanitizers";
+
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+
+    EXPECT_EXIT(exit_after_robots_parse_under_memory_limit(), ::testing::ExitedWithCode(0), "");
+#else
+    GTEST_SKIP() << "needs an address space limit";
+#endif
+}
+
+TEST_F(TestNavigator, test_robots_txt_comments_and_blank_lines_keep_the_group)
+{
+    RobotsTxt commented;
+    commented.parse("User-agent: *\n# note\nDisallow: /\n");
+
+    RobotsTxt spaced;
+    spaced.parse("User-agent: *\n\nDisallow: /\n");
+
+    EXPECT_FALSE(commented.is_allowed("anybot", "/page"));
+    EXPECT_FALSE(spaced.is_allowed("anybot", "/page"));
+}
+
+TEST_F(TestNavigator, test_robots_txt_cache_is_bound_to_its_base_url)
+{
+    ServerScope open_site;
+    open_site.server._webservice->set_entry_point("robots.txt", [](const HttpRequest &, HttpResponse & resp) {
+        resp.set_plain_content("User-agent: *\nAllow: /\n");
+    });
+    open_site.start(3001);
+
+    ServerScope closed_site;
+    closed_site.server._webservice->set_entry_point("robots.txt", [](const HttpRequest &, HttpResponse & resp) {
+        resp.set_plain_content("User-agent: *\nDisallow: /\n");
+    });
+    closed_site.start(3002);
+
+    Navigator navigator;
+    allow_local_targets(navigator);
+    RobotsTxt robots;
+
+    ASSERT_TRUE(robots.fetch(loopback_url("http://localhost:3001/api"), navigator));
+    EXPECT_TRUE(robots.is_allowed("anybot", "/page"));
+
+    ASSERT_TRUE(robots.fetch(loopback_url("http://localhost:3002/api"), navigator));
+    EXPECT_FALSE(robots.is_allowed("anybot", "/page"));
+}
+
+TEST_F(TestNavigator, test_navigator_load_cookies_sends_them_with_the_next_request)
+{
+    ServerScope scope;
+    scope.server._webservice->set_entry_point("check_cookie", [](const HttpRequest & req, HttpResponse & resp) {
+        resp.set_plain_content(req.cookie("session").value_or(""));
+    });
+    scope.start();
+
+    TmpDir tmp_dir;
+    ASSERT_TRUE(tmp_dir);
+    const std::string jar_path = fs::combine({tmp_dir.path(), "cookies.txt"});
+    std::ofstream(jar_path) << "localhost\tFALSE\t/\tFALSE\t0\tsession\tabc123\n";
+
+    Navigator navigator;
+    allow_local_targets(navigator);
+    ASSERT_TRUE(navigator.load_cookies(jar_path).has_value());
+
+    auto resp = navigator.get(loopback_url("localhost:3001/api/check_cookie"));
+    ASSERT_TRUE(resp.has_value());
+    EXPECT_EQ(resp->content().cpp_str(), "abc123");
+}
+
+TEST_F(TestNavigator, test_navigator_save_cookies_writes_an_owner_only_file)
+{
+    if constexpr (build::is_windows)
+        GTEST_SKIP() << "no posix file mode";
+
+#if !defined(__SIHD_WINDOWS__)
+    const mode_t previous_mask = umask(022);
+#endif
+
+    TmpDir tmp_dir;
+    ASSERT_TRUE(tmp_dir);
+    const std::string jar_path = fs::combine({tmp_dir.path(), "cookies.txt"});
+
+    Navigator navigator;
+    ASSERT_TRUE(navigator.set_cookie("session", "abc123", "example.com").has_value());
+    const auto saved = navigator.save_cookies(jar_path);
+
+#if !defined(__SIHD_WINDOWS__)
+    umask(previous_mask);
+#endif
+
+    ASSERT_TRUE(saved.has_value());
+    using std::filesystem::perms;
+    EXPECT_EQ(std::filesystem::status(jar_path).permissions(), perms::owner_read | perms::owner_write);
+}
+
+TEST_F(TestNavigator, test_navigator_save_cookies_reports_an_unwritable_path)
+{
+    TmpDir tmp_dir;
+    ASSERT_TRUE(tmp_dir);
+    const std::string jar_path = fs::combine({tmp_dir.path(), "missing", "cookies.txt"});
+
+    Navigator navigator;
+    ASSERT_TRUE(navigator.set_cookie("session", "abc123", "example.com").has_value());
+
+    const auto saved = navigator.save_cookies(jar_path);
+
+    EXPECT_FALSE(saved.has_value());
+}
+
+TEST_F(TestNavigator, test_navigator_ssrf_guard_error_hides_the_url_password)
+{
+    Navigator navigator;
+    navigator.clear_proxy();
+
+    auto resp = navigator.get("http://user:hunter2@127.0.0.1:1/x");
+
+    ASSERT_FALSE(resp.has_value());
+    EXPECT_EQ(resp.error().message.find("hunter2"), std::string::npos) << resp.error().message;
+}
+
+TEST_F(TestNavigator, test_navigator_retry_after_negative_waits_only_the_backoff)
+{
+    ServerScope scope;
+    std::atomic<int> calls {0};
+    scope.server._webservice->set_entry_point("limited", [&calls](const HttpRequest &, HttpResponse & resp) {
+        ++calls;
+        resp.set_status(HttpStatus::TooManyRequests);
+        resp.http_header().set_header("retry-after", "-9223372036854775807");
+        resp.set_plain_content("slow down");
+    });
+    scope.start();
+
+    Navigator navigator;
+    allow_local_targets(navigator);
+    navigator.set_retry(1, 1);
+
+    Stopwatch stopwatch;
+    auto resp = navigator.get(loopback_url("localhost:3001/api/limited"));
+    const Duration elapsed = stopwatch.time();
+
+    ASSERT_TRUE(resp.has_value());
+    EXPECT_EQ(resp->status(), HttpStatus::TooManyRequests);
+    EXPECT_EQ(calls.load(), 2);
+    EXPECT_LT(elapsed, Duration(time::ms(500)));
+}
+
+TEST_F(TestNavigator, test_navigator_closed_wss_connection_leaves_openssl_usable)
+{
+    Navigator navigator;
+    allow_local_targets(navigator);
+    navigator.set_timeout(std::chrono::seconds(5));
+    // nothing listens on the port 1: the TLS context starts, then ends with the failed connection
+    ASSERT_FALSE(navigator.ws_connect("wss://127.0.0.1:1", "proto-two"));
+
+    sihd::crypto::PrivateKey key;
+
+    EXPECT_TRUE(key.generate_rsa(2048).has_value());
+}
+
+TEST_F(TestNavigator, test_navigator_ws_connect_refuses_control_characters_in_the_url)
+{
+    HeadCaptureServer capture;
+    ASSERT_TRUE(capture.start());
+    const std::string url = fmt::format("ws://localhost:{}/chat?x=1 HTTP/1.1\r\nX-Injected: yes\r\nZ: ",
+                                        capture.port());
+
+    Navigator navigator;
+    allow_local_targets(navigator);
+
+    auto connected = navigator.ws_connect(url, "proto-two");
+
+    ASSERT_FALSE(connected.has_value());
+    EXPECT_EQ(connected.error().code, ErrorCode::invalid_argument);
+    EXPECT_EQ(capture.finish(), "");
+}
+
+TEST_F(TestNavigator, test_navigator_ws_delivers_a_fragmented_message_once)
+{
+    if constexpr (build::is_run_with_tsan)
+        GTEST_SKIP_("has weird interaction with lws and tsan");
+
+    BasicServerScope<BigMessageServer> scope;
+    scope.start(3003);
+
+    Navigator navigator;
+    allow_local_targets(navigator);
+
+    std::vector<std::string> messages;
+    size_t received_size = 0;
+    Waitable message_waitable;
+    navigator.on_ws_text = [&](std::string_view message) {
+        {
+            auto message_lock = message_waitable.guard();
+            messages.emplace_back(message);
+            received_size += message.size();
+        }
+        message_waitable.notify_all();
+    };
+
+    ASSERT_TRUE(navigator.ws_connect(loopback_url("ws://localhost:3003"), "big-message"));
+    ASSERT_TRUE(navigator.ws_send("go"));
+    message_waitable.wait_for(Duration(time::sec(2)), [&] { return received_size >= big_message_size; });
+    navigator.ws_close();
+
+    ASSERT_EQ(messages.size(), 1u);
+    EXPECT_EQ(messages.front(), std::string(big_message_size, 'a'));
+}
+
+TEST_F(TestNavigator, test_navigator_ws_close_from_a_callback_does_not_terminate)
+{
+    if constexpr (build::is_run_with_tsan)
+        GTEST_SKIP_("has weird interaction with lws and tsan");
+
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+
+    EXPECT_EXIT(exit_after_ws_callback(CallbackAction::Close), ::testing::ExitedWithCode(0), "");
+}
+
+TEST_F(TestNavigator, test_navigator_ws_throwing_callback_does_not_terminate)
+{
+    if constexpr (build::is_run_with_tsan)
+        GTEST_SKIP_("has weird interaction with lws and tsan");
+
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+
+    EXPECT_EXIT(exit_after_ws_callback(CallbackAction::Throw), ::testing::ExitedWithCode(0), "");
+}
+
+TEST_F(TestNavigator, test_navigator_ws_send_while_the_service_thread_runs)
+{
+    BasicServerScope<SimpleHttpServer> scope;
+    scope.server.set_root_dir("test/resources/mount_point");
+    scope.start(3003);
+
+    Navigator navigator;
+    allow_local_targets(navigator);
+    ASSERT_TRUE(navigator.ws_connect(loopback_url("ws://localhost:3003"), "proto-two"));
+
+    constexpr int messages_count = 500;
+    for (int message = 0; message < messages_count; ++message)
+        ASSERT_TRUE(navigator.ws_send("from the caller thread"));
+
+    SimpleHttpServer & server = scope.server;
+    EXPECT_TRUE(
+        server._ws_waitable.wait_for(Duration(time::sec(5)), [&server] { return server._nread == messages_count; }));
+    navigator.ws_close();
+}
+
+TEST_F(TestNavigator, test_navigator_ws_reconnects_from_a_callback)
+{
+    if constexpr (build::is_run_with_tsan)
+        GTEST_SKIP_("has weird interaction with lws and tsan");
+
+    BasicServerScope<BigMessageServer> scope;
+    scope.start(3003);
+
+    Navigator navigator;
+    allow_local_targets(navigator);
+    const std::string url = loopback_url("ws://localhost:3003");
+
+    int opened = 0;
+    int closed = 0;
+    bool reconnection_accepted = false;
+    Waitable open_waitable;
+    navigator.on_ws_open = [&](std::string_view) {
+        {
+            auto open_lock = open_waitable.guard();
+            ++opened;
+        }
+        open_waitable.notify_all();
+    };
+    navigator.on_ws_close = [&] {
+        if (++closed == 1)
+            reconnection_accepted = navigator.ws_connect(url, "big-message").has_value();
+    };
+    navigator.on_ws_text = [&](std::string_view) {
+        navigator.ws_close();
+    };
+
+    ASSERT_TRUE(navigator.ws_connect(url, "big-message"));
+    ASSERT_TRUE(navigator.ws_send("go"));
+
+    EXPECT_TRUE(open_waitable.wait_for(Duration(time::sec(5)), [&] { return opened == 2; }));
+    EXPECT_TRUE(reconnection_accepted);
+    EXPECT_TRUE(navigator.ws_is_connected());
+    navigator.ws_close();
+}
+
+TEST_F(TestNavigator, test_navigator_ws_close_from_the_open_callback)
+{
+    if constexpr (build::is_run_with_tsan)
+        GTEST_SKIP_("has weird interaction with lws and tsan");
+
+    BasicServerScope<BigMessageServer> scope;
+    scope.start(3003);
+
+    Navigator navigator;
+    allow_local_targets(navigator);
+
+    bool closed = false;
+    Waitable close_waitable;
+    navigator.on_ws_open = [&](std::string_view) {
+        navigator.ws_close();
+    };
+    navigator.on_ws_close = [&] {
+        {
+            auto close_lock = close_waitable.guard();
+            closed = true;
+        }
+        close_waitable.notify_all();
+    };
+
+    ASSERT_TRUE(navigator.ws_connect(loopback_url("ws://localhost:3003"), "big-message"));
+
+    EXPECT_TRUE(close_waitable.wait_for(Duration(time::sec(5)), [&] { return closed; }));
+    EXPECT_FALSE(navigator.ws_is_connected());
+    EXPECT_FALSE(navigator.ws_send("after the close"));
+}
+
+TEST_F(TestNavigator, test_navigator_https_cookie_domain_makes_a_secure_cookie)
+{
+    Navigator navigator;
+    ASSERT_TRUE(navigator.set_cookie("session", "abc123", "https://example.com").has_value());
+
+    TmpDir tmp_dir;
+    ASSERT_TRUE(tmp_dir);
+    const std::string jar_path = fs::combine({tmp_dir.path(), "cookies.txt"});
+    ASSERT_TRUE(navigator.save_cookies(jar_path).has_value());
+
+    const auto jar = fs::read_all(jar_path);
+    ASSERT_TRUE(jar.has_value());
+    EXPECT_EQ(*jar, "# Netscape HTTP Cookie File\n.example.com\tTRUE\t/\tTRUE\t0\tsession\tabc123\n");
+}
+
+TEST_F(TestNavigator, test_navigator_ws_message_over_the_bound_closes_the_connection)
+{
+    if constexpr (build::is_run_with_tsan)
+        GTEST_SKIP_("has weird interaction with lws and tsan");
+
+    BasicServerScope<BigMessageServer> scope;
+    scope.start(3003);
+
+    Navigator navigator;
+    allow_local_targets(navigator);
+
+    int messages = 0;
+    bool closed = false;
+    Waitable close_waitable;
+    navigator.on_ws_text = [&](std::string_view) {
+        ++messages;
+    };
+    navigator.on_ws_close = [&] {
+        {
+            auto close_lock = close_waitable.guard();
+            closed = true;
+        }
+        close_waitable.notify_all();
+    };
+
+    ASSERT_TRUE(navigator.ws_connect(loopback_url("ws://localhost:3003"), "big-message"));
+    ASSERT_TRUE(navigator.ws_send("over the client bound"));
+
+    EXPECT_TRUE(close_waitable.wait_for(Duration(time::sec(5)), [&] { return closed; }));
+    EXPECT_EQ(messages, 0);
+    EXPECT_FALSE(navigator.ws_is_connected());
+}
+
+TEST_F(TestNavigator, test_navigator_ws_throwing_open_callback_closes_the_connection)
+{
+    if constexpr (build::is_run_with_tsan)
+        GTEST_SKIP_("has weird interaction with lws and tsan");
+
+    BasicServerScope<BigMessageServer> scope;
+    scope.start(3003);
+
+    Navigator navigator;
+    allow_local_targets(navigator);
+
+    bool closed = false;
+    Waitable close_waitable;
+    navigator.on_ws_open = [](std::string_view) {
+        throw std::runtime_error("user hook failure");
+    };
+    navigator.on_ws_close = [&] {
+        {
+            auto close_lock = close_waitable.guard();
+            closed = true;
+        }
+        close_waitable.notify_all();
+    };
+
+    ASSERT_TRUE(navigator.ws_connect(loopback_url("ws://localhost:3003"), "big-message"));
+
+    EXPECT_TRUE(close_waitable.wait_for(Duration(time::sec(5)), [&] { return closed; }));
+    EXPECT_FALSE(navigator.ws_is_connected());
 }
 
 } // namespace test

@@ -17,6 +17,7 @@ extlibs = {
     # http
     "libwebsockets": "4.5.8#1",
     "curl": "8.24.0",
+    "libpsl": "0.21.5#1",
     "openssl": "3.5.10",
     "libssh": "0.12.2#1",
     "libcap": "2.78",
@@ -46,6 +47,8 @@ extlibs = {
 
 # glfw needs: libxi-dev libxinerama-dev libxcursor-dev xorg libglu1-mesa pkg-config
 extlibs_features = {
+    # without the public suffix list a site can set a cookie for all of co.uk
+    "curl": ["psl"],
     "imgui": ["glfw-binding", "opengl3-binding", "sdl3-binding"],
 }
 
@@ -53,6 +56,7 @@ extlibs_features = {
 extlibs_features_linux = {}
 
 extlibs_features_windows = {
+    "curl": ["psl"],
     "imgui": ["glfw-binding", "opengl3-binding", "sdl3-binding", "win32-binding", "dx11-binding"],
 }
 
@@ -76,6 +80,7 @@ extlibs_skip_web = [
     "libwebsockets",
     "libuv",
     "curl",
+    "libpsl",
     "libssh",
     "libpcap",
     "libusb",
@@ -92,6 +97,7 @@ extlibs_skip_android = [
     "libcap",
     "libwebsockets",
     "curl",
+    "libpsl",
     "libssh",
     "libxcrypt",
     "ftxui",
@@ -142,6 +148,11 @@ vcpkg_ports = {
         # pulled target-side by libx11; lld (zig triplets) errors on the
         # version-script symbols LIBXSLT_WITH_DEBUGGER=OFF compiles out
         "recipe_patches": ["patches/libxslt/recipe.patch"],
+    },
+    "libpsl": {
+        # hosts come punycoded: no idn runtime, icu alone would weigh more than the module
+        "manifest": {"default-features": []},
+        "recipe_patches": ["patches/libpsl/recipe.patch"],
     },
     "curl": {
         # zig triplets: the HAVE_LIBSOCKET probe false-positives (test exe links static)

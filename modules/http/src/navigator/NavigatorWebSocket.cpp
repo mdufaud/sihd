@@ -1,7 +1,11 @@
+#include <algorithm>
 #include <cstring>
+#include <utility>
 
+#include <sihd/curl/utils.hpp>
 #include <sihd/http/scheme.hpp>
 #include <sihd/net/ip.hpp>
+#include <sihd/util/Defer.hpp>
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/str.hpp>
 
@@ -13,6 +17,34 @@ namespace sihd::http
 {
 
 SIHD_LOGGER;
+
+namespace
+{
+
+constexpr size_t ws_max_message_size = 1024 * 1024;
+
+// a user hook runs inside lws's C frames: false closes the connection
+template <typename Fn>
+bool run_hook(struct lws *wsi, Fn && fn)
+{
+    try
+    {
+        fn();
+        return true;
+    }
+    catch (const std::exception & error)
+    {
+        SIHD_LOG(error, "Navigator: WebSocket hook threw: {}", str::escape_control(error.what()));
+    }
+    catch (...)
+    {
+        SIHD_LOG(error, "Navigator: WebSocket hook threw");
+    }
+    lws_close_reason(wsi, LWS_CLOSE_STATUS_UNEXPECTED_CONDITION, nullptr, 0);
+    return false;
+}
+
+} // namespace
 
 void Navigator::Impl::WsState::LwsContextFree::operator()(struct lws_context *context) const
 {
@@ -26,8 +58,14 @@ int Navigator::Impl::ws_lws_callback(struct lws *wsi,
                                      size_t len)
 {
     Navigator::Impl *impl = static_cast<Navigator::Impl *>(user);
+    // this one comes with no session: only the context knows the navigator
+    if (reason == LWS_CALLBACK_EVENT_WAIT_CANCELLED)
+        impl = static_cast<Navigator::Impl *>(lws_context_user(lws_get_context(wsi)));
     if (impl == nullptr)
         return 0;
+
+    const std::thread::id previous_thread = impl->ws.callback_thread.exchange(std::this_thread::get_id());
+    Defer restore_thread([impl, previous_thread] { impl->ws.callback_thread = previous_thread; });
 
     switch (reason)
     {
@@ -36,43 +74,42 @@ int Navigator::Impl::ws_lws_callback(struct lws *wsi,
             SIHD_LOG(debug, "Navigator: WebSocket connection established");
             {
                 auto lock = impl->ws.waitable.guard();
+                impl->ws.wsi = wsi;
                 impl->ws.connected = true;
                 impl->ws.handshake_done = true;
+                ++impl->ws.established_count;
             }
             impl->ws.waitable.notify_all();
 
             const lws_protocols *proto = lws_get_protocol(wsi);
-            if (impl->owner->on_ws_open && proto != nullptr)
-                impl->owner->on_ws_open(proto->name);
+            if (impl->owner->on_ws_open && proto != nullptr
+                && !run_hook(wsi, [&] { impl->owner->on_ws_open(proto->name); }))
+            {
+                auto lock = impl->ws.waitable.guard();
+                impl->ws.close_requested = true;
+                impl->ws.close_status = LWS_CLOSE_STATUS_UNEXPECTED_CONDITION;
+                impl->ws.connected = false;
+            }
 
+            // lws reports no CLIENT_CLOSED for a -1 returned from here: close from the writeable callback
+            {
+                auto lock = impl->ws.waitable.guard();
+                if (impl->ws.close_requested)
+                    lws_callback_on_writable(wsi);
+            }
             break;
         }
         case LWS_CALLBACK_CLIENT_RECEIVE:
         {
-            if (in != nullptr && len > 0)
-            {
-                bool is_binary = lws_frame_is_binary(wsi);
-                if (is_binary)
-                {
-                    if (impl->owner->on_ws_binary)
-                    {
-                        ArrByteView view(static_cast<const uint8_t *>(in), len);
-                        impl->owner->on_ws_binary(view);
-                    }
-                }
-                else
-                {
-                    if (impl->owner->on_ws_text)
-                    {
-                        std::string_view text(static_cast<const char *>(in), len);
-                        impl->owner->on_ws_text(text);
-                    }
-                }
-            }
-            break;
+            if (const int status = impl->ws_receive(wsi, static_cast<const char *>(in), len); status != 0)
+                return status;
+            return impl->ws_close_if_requested(wsi) ? -1 : 0;
         }
         case LWS_CALLBACK_CLIENT_WRITEABLE:
         {
+            if (impl->ws_close_if_requested(wsi))
+                return -1;
+
             auto lock = impl->ws.waitable.guard();
             if (!impl->ws.send_queue.empty())
             {
@@ -98,14 +135,24 @@ int Navigator::Impl::ws_lws_callback(struct lws *wsi,
             }
             break;
         }
+        case LWS_CALLBACK_EVENT_WAIT_CANCELLED:
+        {
+            auto lock = impl->ws.waitable.guard();
+            if (impl->ws.connected && impl->ws.wsi != nullptr && !impl->ws.send_queue.empty())
+                lws_callback_on_writable(impl->ws.wsi);
+            break;
+        }
         case LWS_CALLBACK_CLIENT_CONNECTION_ERROR:
         {
             const char *error_msg = (in != nullptr) ? static_cast<const char *>(in) : "unknown error";
             {
                 auto lock = impl->ws.waitable.guard();
-                impl->ws.connect_error = error_msg;
+                if (impl->ws.connect_error.empty())
+                    impl->ws.connect_error = str::escape_control(error_msg);
+                impl->ws.wsi = nullptr;
                 impl->ws.connected = false;
                 impl->ws.handshake_done = true;
+                impl->ws.ended = true;
             }
             impl->ws.waitable.notify_all();
             break;
@@ -115,10 +162,12 @@ int Navigator::Impl::ws_lws_callback(struct lws *wsi,
             SIHD_LOG(debug, "Navigator: WebSocket connection closed");
             {
                 auto lock = impl->ws.waitable.guard();
+                impl->ws.wsi = nullptr;
                 impl->ws.connected = false;
+                impl->ws.ended = true;
             }
             if (impl->owner->on_ws_close)
-                impl->owner->on_ws_close();
+                run_hook(wsi, [&] { impl->owner->on_ws_close(); });
             break;
         }
         case LWS_CALLBACK_WS_PEER_INITIATED_CLOSE:
@@ -132,8 +181,9 @@ int Navigator::Impl::ws_lws_callback(struct lws *wsi,
                 if (len > 2)
                     close_reason = std::string_view(static_cast<const char *>(in) + 2, len - 2);
             }
+            // the peer closes anyway: a throwing hook changes nothing
             if (impl->owner->on_ws_peer_close)
-                impl->owner->on_ws_peer_close(close_code, close_reason);
+                run_hook(wsi, [&] { impl->owner->on_ws_peer_close(close_code, close_reason); });
             break;
         }
         default:
@@ -141,6 +191,42 @@ int Navigator::Impl::ws_lws_callback(struct lws *wsi,
     }
 
     return 0;
+}
+
+bool Navigator::Impl::ws_close_if_requested(struct lws *wsi)
+{
+    auto lock = ws.waitable.guard();
+    if (!ws.close_requested)
+        return false;
+    lws_close_reason(wsi, ws.close_status, nullptr, 0);
+    return true;
+}
+
+int Navigator::Impl::ws_receive(struct lws *wsi, const char *in, size_t len)
+{
+    if (ws.rx_message.size() + len > ws_max_message_size)
+    {
+        SIHD_LOG(error, "Navigator: WebSocket message over {} bytes", ws_max_message_size);
+        lws_close_reason(wsi, LWS_CLOSE_STATUS_MESSAGE_TOO_LARGE, nullptr, 0);
+        return -1;
+    }
+    if (len > 0)
+        ws.rx_message.append(in, len);
+
+    if (!lws_is_final_fragment(wsi) || lws_remaining_packet_payload(wsi) > 0 || ws.rx_message.empty())
+        return 0;
+
+    const std::string message = std::exchange(ws.rx_message, {});
+    bool handled = true;
+    if (lws_frame_is_binary(wsi))
+    {
+        if (owner->on_ws_binary)
+            handled = run_hook(wsi, [&] { owner->on_ws_binary(ArrByteView(message.data(), message.size())); });
+    }
+    else if (owner->on_ws_text)
+        handled = run_hook(wsi, [&] { owner->on_ws_text(message); });
+
+    return handled ? 0 : -1;
 }
 
 Result<Navigator::Impl::WsProxy> Navigator::Impl::ws_proxy()
@@ -157,10 +243,11 @@ Result<Navigator::Impl::WsProxy> Navigator::Impl::ws_proxy()
         return std::unexpected(Error(ErrorCode::not_supported, "Navigator: WebSocket only supports an HTTP proxy"));
 
     std::string host = pu;
-    if (host.rfind("http://", 0) == 0)
+    // lws only speaks clear HTTP to a proxy: its password would leave unencrypted
+    if (str::to_lower_copy(host).starts_with("https://"))
+        return std::unexpected(Error(ErrorCode::not_supported, "Navigator: WebSocket only supports an HTTP proxy"));
+    if (str::to_lower_copy(host).starts_with("http://"))
         host.erase(0, 7);
-    else if (host.rfind("https://", 0) == 0)
-        host.erase(0, 8);
 
     // the port goes apart: lws 4.5.8 keeps it in the address it resolves
     WsProxy ws_proxy;
@@ -176,18 +263,31 @@ Result<Navigator::Impl::WsProxy> Navigator::Impl::ws_proxy()
     return ws_proxy;
 }
 
-Result<void> Navigator::Impl::ws_do_connect(std::string_view url, ZStringView protocol)
+Result<Navigator::Impl::WsTarget> Navigator::Impl::ws_target(std::string_view url, ZStringView protocol)
 {
+    // lws writes the path and the host into the upgrade request as they are
+    if (std::ranges::any_of(url, [](char c) { return static_cast<unsigned char>(c) <= 0x20 || c == 0x7f; }))
+        return std::unexpected(
+            Error(ErrorCode::invalid_argument, "Navigator: space or control character in the WebSocket URL"));
+    if (std::ranges::any_of(protocol.view(), [](char c) { return c == '\r' || c == '\n'; }))
+        return std::unexpected(Error(ErrorCode::invalid_argument, "Navigator: line break in the WebSocket protocol"));
+
     Url parsed;
     auto decoded = parsed.decode(url);
     SIHD_UNEXPECTED_RETURN(decoded);
     str::to_lower(parsed.scheme);
     if (parsed.scheme != "ws" && parsed.scheme != "wss" && parsed.scheme != "http" && parsed.scheme != "https")
     {
-        return std::unexpected(
-            Error(ErrorCode::invalid_argument, "Navigator: unsupported WebSocket URL scheme: {}", url));
+        return std::unexpected(Error(ErrorCode::invalid_argument,
+                                     "Navigator: unsupported WebSocket URL scheme: {}",
+                                     sihd::curl::redact_url(url)));
     }
-    std::string connect_address = parsed.host;
+
+    WsTarget target;
+    target.protocol = protocol.view();
+    target.host = parsed.host;
+    target.address = parsed.host;
+    target.port = parsed.port != 0 ? parsed.port : scheme_port(parsed.scheme);
     if (ssrf_guard)
     {
         auto vetted = sihd::net::ip::public_addresses(parsed.host);
@@ -195,23 +295,43 @@ Result<void> Navigator::Impl::ws_do_connect(std::string_view url, ZStringView pr
         {
             return std::unexpected(Error(ErrorCode::permission_denied,
                                          "SSRF guard blocked a WebSocket connection to a private host: {}",
-                                         url));
+                                         sihd::curl::redact_url(url)));
         }
         // lws would resolve the name again: the vetted address closes the rebinding window
-        connect_address = vetted->front();
+        target.address = vetted->front();
     }
 
     // the parsed path has lost the query: keep the raw one, a fragment never reaches the server
-    std::string request_path = parsed.path.empty() ? "/" : parsed.path;
+    target.path = parsed.path.empty() ? "/" : parsed.path;
     const std::string_view without_fragment = url.substr(0, url.find('#'));
     if (const size_t query_start = without_fragment.find('?'); query_start != std::string_view::npos)
-        request_path += without_fragment.substr(query_start);
+        target.path += without_fragment.substr(query_start);
 
-    // the service thread still runs the current context: a new connection replaces it
-    ws_disconnect();
+    if (scheme_is_ssl(parsed.scheme))
+    {
+        target.ssl_flags = LCCSCF_USE_SSL;
+        if (!options.ssl_verify_peer)
+            target.ssl_flags |= LCCSCF_ALLOW_SELFSIGNED | LCCSCF_SKIP_SERVER_CERT_HOSTNAME_CHECK;
+    }
+
+    // Apply Navigator proxy config: lws otherwise silently uses the http_proxy env var.
+    // A non-null http_proxy_address disables that env-var fallback ("" means no proxy).
+    auto selected_proxy = this->ws_proxy();
+    SIHD_UNEXPECTED_RETURN(selected_proxy);
+    if (proxy.disabled || !selected_proxy->address.empty())
+    {
+        target.proxy_address = std::move(selected_proxy->address);
+        target.proxy_port = selected_proxy->port;
+    }
+    return target;
+}
+
+Result<void> Navigator::Impl::ws_open_context(WsTarget && target)
+{
+    ws.target = std::move(target);
 
     struct lws_protocols protocols[] = {
-        {protocol.c_str(), ws_lws_callback, 0, 4096, 0, this, 0},
+        {ws.target.protocol.c_str(), ws_lws_callback, 0, 4096, 0, this, 0},
         LWS_PROTOCOL_LIST_TERM,
     };
 
@@ -221,105 +341,193 @@ Result<void> Navigator::Impl::ws_do_connect(std::string_view url, ZStringView pr
     ctx_info.protocols = protocols;
     ctx_info.gid = -1;
     ctx_info.uid = -1;
-    if (scheme_is_ssl(parsed.scheme))
+    ctx_info.user = this;
+    if (ws.target.ssl_flags != 0)
         enable_lws_tls(ctx_info);
-
-    // Apply Navigator proxy config: lws otherwise silently uses the http_proxy env var.
-    // A non-null http_proxy_address disables that env-var fallback ("" means no proxy).
-    auto selected_proxy = this->ws_proxy();
-    SIHD_UNEXPECTED_RETURN(selected_proxy);
-    if (proxy.disabled || !selected_proxy->address.empty())
+    if (ws.target.proxy_address)
     {
-        ctx_info.http_proxy_address = selected_proxy->address.c_str();
-        ctx_info.http_proxy_port = selected_proxy->port;
+        ctx_info.http_proxy_address = ws.target.proxy_address->c_str();
+        ctx_info.http_proxy_port = ws.target.proxy_port;
     }
-    // else: leave http_proxy_address null so lws uses the env proxy
 
-    ws.context.reset(lws_create_context(&ctx_info));
-    if (ws.context == nullptr)
+    std::unique_ptr<struct lws_context, WsState::LwsContextFree> context(lws_create_context(&ctx_info));
+    if (context == nullptr)
         return std::unexpected(
             Error(ErrorCode::unknown, "Navigator: failed to create lws context for WebSocket client"));
 
     struct lws_client_connect_info connect_info;
     memset(&connect_info, 0, sizeof(connect_info));
-    connect_info.context = ws.context.get();
-    connect_info.address = connect_address.c_str();
-    connect_info.port = parsed.port != 0 ? parsed.port : scheme_port(parsed.scheme);
-    connect_info.path = request_path.c_str();
-    connect_info.host = parsed.host.c_str();
-    connect_info.origin = parsed.host.c_str();
-    connect_info.protocol = protocol.c_str();
+    connect_info.context = context.get();
+    connect_info.address = ws.target.address.c_str();
+    connect_info.port = ws.target.port;
+    connect_info.path = ws.target.path.c_str();
+    connect_info.host = ws.target.host.c_str();
+    connect_info.origin = ws.target.host.c_str();
+    connect_info.protocol = ws.target.protocol.c_str();
     connect_info.userdata = this;
     connect_info.ietf_version_or_minus_one = -1;
+    connect_info.ssl_connection = ws.target.ssl_flags;
 
-    if (scheme_is_ssl(parsed.scheme))
+    // lws may report a connection error from within the connect call
     {
-        int ssl_flags = LCCSCF_USE_SSL;
-        if (!options.ssl_verify_peer)
-            ssl_flags |= LCCSCF_ALLOW_SELFSIGNED | LCCSCF_SKIP_SERVER_CERT_HOSTNAME_CHECK;
-        connect_info.ssl_connection = ssl_flags;
+        auto lock = ws.waitable.guard();
+        ws.context = std::move(context);
+        ws.wsi = nullptr;
+        ws.connected = false;
+        ws.handshake_done = false;
+        ws.ended = false;
+        ws.close_requested = false;
+        ws.close_status = LWS_CLOSE_STATUS_NORMAL;
+        ws.connect_error.clear();
+        ws.rx_message.clear();
+        // the unsent messages belong to the previous connection
+        ws.send_queue = {};
     }
 
-    ws.wsi = lws_client_connect_via_info(&connect_info);
-    if (ws.wsi == nullptr)
+    if (lws_client_connect_via_info(&connect_info) == nullptr)
     {
-        ws.context.reset();
-        return std::unexpected(Error(ErrorCode::io_error, "Navigator: failed to initiate WebSocket connection"));
+        std::string reason;
+        {
+            auto lock = ws.waitable.guard();
+            reason = ws.connect_error;
+        }
+        this->ws_close_context();
+        return std::unexpected(Error(ErrorCode::io_error,
+                                     "Navigator: failed to initiate WebSocket connection{}{}",
+                                     reason.empty() ? "" : ": ",
+                                     reason));
+    }
+    return {};
+}
+
+void Navigator::Impl::ws_close_context()
+{
+    std::unique_ptr<struct lws_context, WsState::LwsContextFree> context;
+    {
+        auto lock = ws.waitable.guard();
+        context = std::move(ws.context);
+        ws.wsi = nullptr;
+    }
+    // destroyed out of the lock: lws calls back from there
+}
+
+void Navigator::Impl::ws_run()
+{
+    while (!ws.stop_requested && ws.worker.is_worker_started())
+    {
+        lws_service(ws.context.get(), 0);
+
+        std::optional<WsTarget> next;
+        {
+            auto lock = ws.waitable.guard();
+            if (!ws.ended)
+                continue;
+            next = std::exchange(ws.pending, std::nullopt);
+        }
+        if (!next)
+            return;
+
+        this->ws_close_context();
+        if (ws.stop_requested)
+            return;
+        if (auto opened = this->ws_open_context(std::move(*next)); !opened)
+        {
+            SIHD_LOG(warning, "Navigator: WebSocket reconnection failed: {}", opened.error().message);
+            return;
+        }
+    }
+}
+
+bool Navigator::Impl::ws_in_callback() const
+{
+    return ws.callback_thread == std::this_thread::get_id();
+}
+
+Result<void> Navigator::Impl::ws_do_connect(std::string_view url, ZStringView protocol)
+{
+    auto target = this->ws_target(url, protocol);
+    SIHD_UNEXPECTED_RETURN(target);
+
+    if (this->ws_in_callback())
+    {
+        auto lock = ws.waitable.guard();
+        if (ws.stop_requested)
+            return std::unexpected(Error(ErrorCode::interrupted, "Navigator: WebSocket is being closed"));
+        ws.pending = std::move(*target);
+        ws.close_requested = true;
+        ws.connected = false;
+        return {};
     }
 
-    ws.handshake_done = false;
-    ws.connected = false;
-    ws.connect_error.clear();
+    // the service thread still runs the current context: a new connection replaces it
+    this->ws_disconnect();
+
+    size_t established_before = 0;
+    {
+        auto lock = ws.waitable.guard();
+        established_before = ws.established_count;
+    }
+
+    auto opened = this->ws_open_context(std::move(*target));
+    SIHD_UNEXPECTED_RETURN(opened);
 
     ws.worker.set_method([this] {
-        while (!ws.stop_requested && ws.worker.is_worker_started())
-        {
-            lws_service(ws.context.get(), 0);
-            {
-                auto lock = ws.waitable.guard();
-                if (!ws.connected && ws.handshake_done)
-                    return true;
-            }
-        }
+        this->ws_run();
         return true;
     });
     ws.worker.start_worker("navigator-ws");
 
-    ws.waitable.wait_for(options.timeout, [this] { return ws.handshake_done; });
-
-    if (ws.connected)
-        return {};
+    ws.waitable.wait_for(options.timeout, [this, established_before] {
+        return ws.handshake_done || ws.established_count != established_before;
+    });
 
     std::string reason;
     {
         auto lock = ws.waitable.guard();
+        // a callback may already have closed it
+        if (ws.established_count != established_before)
+            return {};
         reason = ws.connect_error.empty() ? "handshake did not complete" : ws.connect_error;
     }
-    ws_disconnect();
+    this->ws_disconnect();
     return std::unexpected(Error(ErrorCode::io_error, "Navigator: WebSocket connection failed: {}", reason));
 }
 
 void Navigator::Impl::ws_disconnect()
 {
-    ws.stop_requested = true;
-    if (ws.context != nullptr)
-        lws_cancel_service(ws.context.get());
-    ws.worker.stop_worker();
+    // from a callback: the service thread ends the connection, the next call frees it
+    if (this->ws_in_callback())
+    {
+        auto lock = ws.waitable.guard();
+        ws.pending.reset();
+        ws.close_requested = true;
+        ws.connected = false;
+        ws.send_queue = {};
+        return;
+    }
 
-    ws.context.reset();
-    ws.wsi = nullptr;
+    ws.stop_requested = true;
+    {
+        auto lock = ws.waitable.guard();
+        if (ws.context != nullptr)
+            lws_cancel_service(ws.context.get());
+    }
+    ws.worker.stop_worker();
+    this->ws_close_context();
+
+    auto lock = ws.waitable.guard();
+    ws.pending.reset();
     ws.connected = false;
     ws.handshake_done = false;
     ws.stop_requested = false;
     // the unsent messages belong to the closed connection
-    auto lock = ws.waitable.guard();
     ws.send_queue = {};
 }
 
 bool Navigator::Impl::ws_queue_message(const void *data, size_t len, bool binary)
 {
     auto lock = ws.waitable.guard();
-    if (!ws.connected || ws.wsi == nullptr)
+    if (!ws.connected || ws.context == nullptr)
         return false;
 
     WsState::Message msg;
@@ -327,7 +535,7 @@ bool Navigator::Impl::ws_queue_message(const void *data, size_t len, bool binary
     msg.binary = binary;
     ws.send_queue.push(std::move(msg));
 
-    lws_callback_on_writable(ws.wsi);
+    // lws is not thread safe, only this call is: the service thread asks for the write
     lws_cancel_service(ws.context.get());
 
     return true;

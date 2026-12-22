@@ -1,7 +1,9 @@
 #include <gtest/gtest.h>
 
 #include <sihd/http/Navigator.hpp>
+#include <sihd/util/Duration.hpp>
 #include <sihd/util/Logger.hpp>
+#include <sihd/util/time.hpp>
 
 #include "http_test_helpers.hpp"
 
@@ -117,6 +119,36 @@ TEST_F(TestNavigatorUrlGuards, test_navigator_ws_connect_refuses_a_socks_proxy)
     ASSERT_FALSE(connected.has_value());
     EXPECT_EQ(connected.error().code, ErrorCode::not_supported);
     EXPECT_EQ(connected.error().message, "Navigator: WebSocket only supports an HTTP proxy");
+}
+
+TEST_F(TestNavigatorUrlGuards, test_navigator_scheme_less_url_stays_http)
+{
+    HeadCaptureServer capture;
+    ASSERT_TRUE(capture.start());
+
+    Navigator navigator;
+    allow_local_targets(navigator);
+    navigator.set_timeout(Duration(time::sec(1)));
+
+    auto resp = navigator.get(fmt::format("ftp.localhost:{}/x", capture.port()));
+
+    const std::string & head = capture.finish();
+    ASSERT_TRUE(resp.has_value()) << resp.error().message;
+    EXPECT_EQ(resp->content().cpp_str(), "ok");
+    EXPECT_EQ(head.substr(0, head.find("\r\n")), "GET /x HTTP/1.1");
+}
+
+TEST_F(TestNavigatorUrlGuards, test_navigator_ws_connect_refuses_an_https_proxy)
+{
+    Navigator navigator;
+    allow_local_targets(navigator);
+    navigator.set_proxy("https://127.0.0.1:1");
+    navigator.set_proxy_auth("user", "secret");
+
+    auto connected = navigator.ws_connect(loopback_url("ws://localhost:3013"), "proto-two");
+
+    ASSERT_FALSE(connected.has_value());
+    EXPECT_EQ(connected.error().code, ErrorCode::not_supported);
 }
 
 } // namespace test

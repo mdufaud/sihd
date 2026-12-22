@@ -1,0 +1,12 @@
+diff --git a/portfile.cmake b/portfile.cmake
+--- a/portfile.cmake
++++ b/portfile.cmake
+@@ -23,7 +23,7 @@
+     list(APPEND RUNTIME_OPTIONS -Druntime=libicu)
+ endif()
+ if(RUNTIME_OPTIONS STREQUAL "")
+-    message(FATAL_ERROR "At least one of libidn2 and libicu should be selected.")
++    list(APPEND RUNTIME_OPTIONS -Druntime=no)
+ endif()
+ 
+ vcpkg_configure_meson(

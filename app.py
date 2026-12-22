@@ -95,19 +95,20 @@ modules = {
         "exclude-platforms": ["web", "android"],
         "depends": ['util'],
         # openssl/zlib come transitively from the curl port
-        "extlibs": ['curl'],
+        "extlibs": ['curl', 'libpsl'],
         # shared libcurl resolves its transitive deps internally; the archive does not
         "linux-libs": ["curl"],
-        "linux-static-libs": ["ssl", "crypto", "z"],
+        "linux-static-libs": ["psl", "ssl", "crypto", "z"],
         "export-linux-libs": ["curl"],
-        "export-linux-static-libs": ["ssl", "crypto", "z"],
+        "export-linux-static-libs": ["psl", "ssl", "crypto", "z"],
         "export-windows-static-libs": [
-            'curl', 'zlib', 'winmm', 'advapi32', 'ws2_32', 'iphlpapi', 'secur32',
+            'curl', 'psl', 'zlib', 'winmm', 'advapi32', 'ws2_32', 'iphlpapi', 'secur32',
             'ssl', 'crypto', 'crypt32', 'bcrypt',
         ],
         # order matters: dependencies after dependents
         "windows-static-libs": [
             'curl',
+            'psl',
             'zlib',     # vcpkg installs libzlib.a on mingw
             'winmm',
             'advapi32',
@@ -134,16 +135,18 @@ modules = {
         "depends": ['curl', 'net'],
         "extlibs": [
             'libwebsockets',
+            'libpsl',
             'zlib',
             'libuv',
             'openssl',
         ],
         "linux-extlibs": ["libcap"],
-        "linux-libs": ["websockets", "uv", "cap"],
+        "linux-libs": ["websockets", "uv", "cap", "psl"],
         # an .a records no deps: consumers link websockets/uv themselves
-        "export-linux-libs": ["websockets", "uv"],
+        "export-linux-libs": ["websockets", "uv", "psl"],
         "export-windows-static-libs": [
             'websockets_static',
+            'psl',
             'pthread',
             'uv',
             'zlib',
@@ -163,6 +166,7 @@ modules = {
         # order matters: dependencies after dependents
         "windows-static-libs": [
             'websockets_static', # vcpkg builds libwebsockets_static.a on mingw
+            'psl',
             'pthread',
             'uv',
             'zlib',
@@ -179,7 +183,7 @@ modules = {
             'crypt32',
             'bcrypt',
         ],
-        "windows-shared-libs": ['websockets'],
+        "windows-shared-libs": ['websockets', 'psl'],
     },
     "pcap": {
         "exclude-platforms": ["web"],

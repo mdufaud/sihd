@@ -66,6 +66,10 @@ class Request
         sihd::util::Result<void> set_url(const std::string & url);
         sihd::util::Result<void> set_verbose(bool on);
         sihd::util::Result<void> set_follow_location(bool on);
+        // comma separated schemes allowed for the url and for a redirect, curl allows many by default
+        sihd::util::Result<void> set_protocols(const std::string & protocols);
+        // scheme of an url that has none, curl guesses it from the host name by default
+        sihd::util::Result<void> set_default_protocol(const std::string & scheme);
         // no addresses clears the entry
         sihd::util::Result<void>
             set_resolve(std::string_view host, int port, const std::vector<std::string> & addresses);

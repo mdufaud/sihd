@@ -44,18 +44,21 @@ class RobotsTxt
                 std::string path;
         };
 
-        struct AgentRules
+        struct Group
         {
                 std::vector<Rule> rules;
                 std::optional<long> crawl_delay_s;
         };
 
-        std::unordered_map<std::string, AgentRules> _agents;
+        std::vector<Group> _groups;
+        // the agents of one group share its rules
+        std::unordered_map<std::string, std::vector<size_t>> _agents;
+        std::string _base_url;
         std::chrono::seconds _ttl {3600};
         std::chrono::steady_clock::time_point _fetched_at {};
         bool _fetched = false;
 
-        const AgentRules *find_rules(std::string_view user_agent) const;
+        const std::vector<size_t> *find_groups(std::string_view user_agent) const;
 };
 
 } // namespace sihd::http

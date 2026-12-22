@@ -11,6 +11,7 @@
 #include <sihd/sys/TmpDir.hpp>
 #include <sihd/sys/fs.hpp>
 #include <sihd/util/Logger.hpp>
+#include <sihd/util/build.hpp>
 
 #include "http_test_helpers.hpp"
 
@@ -441,6 +442,22 @@ TEST_F(TestRequest, test_request_options_parameters_and_progress)
     auto invalid_port = http::post("http://localhost:99999/api/params", "body", options);
     ASSERT_FALSE(invalid_port.has_value());
     EXPECT_EQ(invalid_port.error().message, "invalid url port: '99999'");
+}
+
+TEST_F(TestRequest, test_http_get_refuses_a_file_url)
+{
+    if constexpr (build::is_windows)
+        GTEST_SKIP() << "the file url of a windows path differs";
+
+    sihd::sys::TmpDir tmp_dir;
+    ASSERT_TRUE(tmp_dir);
+    const std::string path = sihd::sys::fs::combine({tmp_dir.path(), "secret.txt"});
+    std::ofstream(path) << "secret";
+
+    auto resp = http::get(fmt::format("file://{}", path));
+
+    ASSERT_FALSE(resp.has_value());
+    EXPECT_EQ(resp.error().code, not_supported);
 }
 
 } // namespace test

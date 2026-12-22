@@ -1,9 +1,11 @@
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -312,6 +314,83 @@ TEST(TestCurl, test_mime_part_survives_next_parts)
     first.name("first");
 
     EXPECT_EQ(mime.parts().front().name, "first");
+}
+
+TEST(TestCurl, test_request_error_hides_the_url_password)
+{
+    Request request;
+    ASSERT_TRUE(request.set_proxy("").has_value());
+    ASSERT_TRUE(request.set_url("http://user:hunter2@127.0.0.1:1/").has_value());
+
+    const auto failed = request.perform();
+
+    ASSERT_FALSE(failed.has_value());
+    EXPECT_EQ(failed.error().message.find("hunter2"), std::string::npos) << failed.error().message;
+}
+
+TEST(TestCurl, test_request_survives_a_throwing_write_callback)
+{
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+
+    EXPECT_EXIT(
+        {
+            TempDir dir;
+            const std::string url = make_file_url(dir, "throw.txt", "content");
+
+            Request request;
+            bool throws = true;
+            std::string received;
+            const auto callback_set = request.set_write_callback([&](ArrByteView data) {
+                if (throws)
+                    throw std::runtime_error("user callback failure");
+                received.append((const char *)data.buf(), data.size());
+                return true;
+            });
+            if (!callback_set || !request.set_url(url))
+                std::_Exit(2);
+
+            try
+            {
+                (void)request.perform();
+            }
+            catch (const std::runtime_error &)
+            {
+            }
+            throws = false;
+
+            const bool performed = request.perform().has_value();
+            std::filesystem::remove_all(dir.path());
+            std::_Exit(performed && received == "content" ? 0 : 1);
+        },
+        ::testing::ExitedWithCode(0),
+        "");
+}
+
+TEST(TestCurl, test_request_user_agent_refuses_line_breaks)
+{
+    Request request;
+
+    const auto refused = request.set_user_agent("agent\r\nX-Injected: yes");
+
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().code, invalid_argument);
+}
+
+TEST(TestCurl, test_request_custom_method_refuses_line_breaks)
+{
+    Request request;
+
+    const auto refused = request.set_custom_request("GET / HTTP/1.1\r\nX-Injected: yes\r\n");
+
+    ASSERT_FALSE(refused.has_value());
+    EXPECT_EQ(refused.error().code, invalid_argument);
+}
+
+TEST(TestCurl, test_redact_url_masks_userinfo_and_control_characters)
+{
+    EXPECT_EQ(redact_url("http://user:pw@host:80/a@b"), "http://***@host:80/a@b");
+    EXPECT_EQ(redact_url("user:pw@host/?u=http://a"), "***@host/?u=http://a");
+    EXPECT_EQ(redact_url("http://host/a\nb"), "http://host/a\\x0ab");
 }
 
 } // namespace test

@@ -155,7 +155,9 @@ struct Client::Impl
                 };
             }
 
-            return all_set({request.set_verbose(options.verbose),
+            return all_set({request.set_protocols("http,https"),
+                            request.set_default_protocol("http"),
+                            request.set_verbose(options.verbose),
                             request.set_url(*target_url),
                             request.set_header_callback([&response](ArrByteView data) {
                                 const std::string_view line = str::rtrim(
@@ -163,7 +165,8 @@ struct Client::Impl
                                 // the status line and final empty line are protocol, not headers
                                 if (line.empty() || line.starts_with("HTTP/"))
                                     return true;
-                                SIHD_UNEXPECTED_LOG(response.http_header().add_header_from_str(line));
+                                if (auto added = response.http_header().add_header_from_str(line); !added)
+                                    SIHD_LOG(warning, "{}", str::escape_control(added.error().message));
                                 return true;
                             }),
                             request.set_progress_callback(std::move(on_progress)),
@@ -439,7 +442,31 @@ std::vector<std::string> Client::cookie_list() const
 
 Client::Result Client::save_cookies(const std::string & path)
 {
-    return _impl->request.save_cookies(path);
+    std::string jar = "# Netscape HTTP Cookie File\n";
+    for (const std::string & line : this->cookie_list())
+        jar += line + "\n";
+
+    // owner-only temp renamed over the target: session cookies are secrets
+    sihd::sys::File file;
+    auto opened = file.open_tmp(path + ".", true);
+    SIHD_UNEXPECTED_RETURN(opened);
+    const std::string temp_path = file.path();
+    auto wrote = file.write(jar.data(), jar.size());
+    auto closed = file.close();
+
+    Result saved;
+    if (!wrote)
+        saved = std::unexpected(std::move(wrote).error());
+    else if (*wrote != jar.size())
+        saved = std::unexpected(Error(io_error, "short write to '{}'", temp_path));
+    else if (!closed)
+        saved = std::move(closed);
+    else
+        saved = sihd::sys::fs::rename(temp_path, path);
+
+    if (!saved)
+        (void)sihd::sys::fs::remove_file(temp_path);
+    return saved;
 }
 
 Client::Result Client::load_cookies(const std::string & path)
