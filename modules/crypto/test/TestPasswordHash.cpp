@@ -186,7 +186,7 @@ TEST_F(TestPasswordHash, test_invalid_costs_are_refused)
     PasswordHash hash;
 
     auto argon2id_refused = hash.argon2id("secret", {.memory_kib = 4, .iterations = 1, .parallelism = 1});
-    auto scrypt_refused = hash.scrypt("secret", {.log2_n = 64, .block_size = 8, .parallelism = 1});
+    auto scrypt_refused = hash.scrypt("secret", {.log2_n = 0, .block_size = 8, .parallelism = 1});
     auto pbkdf2_refused = hash.pbkdf2_sha512("secret", {.iterations = 0});
     ASSERT_FALSE(argon2id_refused.has_value());
     ASSERT_FALSE(scrypt_refused.has_value());
@@ -195,7 +195,7 @@ TEST_F(TestPasswordHash, test_invalid_costs_are_refused)
     EXPECT_EQ(argon2id_refused.error().code, ErrorCode::invalid_argument);
     EXPECT_EQ(argon2id_refused.error().message, "invalid argon2id params 'm=4,t=1,p=1'");
     EXPECT_EQ(scrypt_refused.error().code, ErrorCode::invalid_argument);
-    EXPECT_EQ(scrypt_refused.error().message, "invalid scrypt params 'ln=64,r=8,p=1'");
+    EXPECT_EQ(scrypt_refused.error().message, "invalid scrypt params 'ln=0,r=8,p=1'");
     EXPECT_EQ(pbkdf2_refused.error().code, ErrorCode::invalid_argument);
     EXPECT_EQ(pbkdf2_refused.error().message, "invalid pbkdf2 params 'i=0'");
 }
@@ -231,7 +231,7 @@ TEST_F(TestPasswordHash, test_verify_reports_a_failed_derivation)
 {
     PasswordHash decoded;
     auto read = decoded.decode(
-        "$scrypt$ln=63,r=8,p=1$c2loZC1zYWx0LTE2Ynl0ZQ$nJ6E3o2+iZeJ+yfRCtmzcKp6im8asRm3pu8VkG/8rcg");
+        "$scrypt$ln=20,r=32,p=1$c2loZC1zYWx0LTE2Ynl0ZQ$nJ6E3o2+iZeJ+yfRCtmzcKp6im8asRm3pu8VkG/8rcg");
     ASSERT_TRUE(read.has_value()) << read.error().message;
 
     auto verified = decoded.verify("password");
@@ -254,6 +254,7 @@ TEST_F(TestPasswordHash, test_decode_refuses_unsupported_hashes)
 TEST_F(TestPasswordHash, test_decode_refuses_malformed_fields)
 {
     expect_decode_error("scrypt", ErrorCode::invalid_argument, "PHC string 'scrypt' does not start with '$'");
+    expect_decode_error("$", ErrorCode::invalid_argument, "PHC string '$' has no fields");
     expect_decode_error("$scrypt$ln=4,r=8,p=1$c2loZC1zYWx0LTE2Ynl0ZQ",
                         ErrorCode::invalid_argument,
                         "PHC string '$scrypt$ln=4,r=8,p=1$c2loZC1zYWx0LTE2Ynl0ZQ' has 3 fields instead of 4");
@@ -308,6 +309,63 @@ TEST_F(TestPasswordHash, test_decode_refuses_non_canonical_numbers)
         "$pbkdf2-sha256$i=4294967296$c2loZC1zYWx0LTE2Ynl0ZQ$X9C1kBVP4gMHcvD3G92qiMNcjAMdpb5KkIL4j5mGyOA",
         ErrorCode::invalid_argument,
         "invalid PHC number '4294967296'");
+}
+
+TEST_F(TestPasswordHash, test_decode_refuses_runaway_costs)
+{
+    expect_decode_error(
+        "$argon2id$v=19$m=1048577,t=1,p=1$c2loZC1zYWx0LTE2Ynl0ZQ$uypo2vBpqLakYB8cNNbA/Ua6m6mRc/H4wYAr3Ey4LBQ",
+        ErrorCode::invalid_argument,
+        "params 'm=1048577,t=1,p=1' exceed the limits");
+    expect_decode_error(
+        "$argon2id$v=19$m=64,t=101,p=1$c2loZC1zYWx0LTE2Ynl0ZQ$uypo2vBpqLakYB8cNNbA/Ua6m6mRc/H4wYAr3Ey4LBQ",
+        ErrorCode::invalid_argument,
+        "params 'm=64,t=101,p=1' exceed the limits");
+    expect_decode_error("$scrypt$ln=4,r=8,p=65$c2loZC1zYWx0LTE2Ynl0ZQ$nJ6E3o2+iZeJ+yfRCtmzcKp6im8asRm3pu8VkG/8rcg",
+                        ErrorCode::invalid_argument,
+                        "params 'ln=4,r=8,p=65' exceed the limits");
+    expect_decode_error("$pbkdf2-sha256$i=10000001$c2loZC1zYWx0LTE2Ynl0ZQ$X9C1kBVP4gMHcvD3G92qiMNcjAMdpb5KkIL4j5mGyOA",
+                        ErrorCode::invalid_argument,
+                        "params 'i=10000001' exceed the limits");
+
+    std::string big_b64;
+    for (int i = 0; i < 43; ++i)
+        big_b64 += "QUFB";
+    expect_decode_error(fmt::format("$pbkdf2-sha256$i=1000${}$X9C1kBVP4gMHcvD3G92qiMNcjAMdpb5KkIL4j5mGyOA", big_b64),
+                        ErrorCode::invalid_argument,
+                        "PHC salt of 129 bytes is above 128");
+    expect_decode_error(fmt::format("$pbkdf2-sha256$i=1000$c2loZC1zYWx0LTE2Ynl0ZQ${}", big_b64),
+                        ErrorCode::invalid_argument,
+                        "PHC hash of 129 bytes is above 128");
+}
+
+TEST_F(TestPasswordHash, test_limits_apply_to_hash_and_decode)
+{
+    const Pbkdf2Params costly = {.iterations = 2000};
+    PasswordHashLimits limits;
+    limits.pbkdf2.iterations = 1000;
+
+    PasswordHash hashed;
+    ASSERT_TRUE(hashed.pbkdf2_sha256("password", costly).has_value());
+    const std::string stored = hashed.encode();
+
+    PasswordHash limited;
+    limited.set_limits(limits);
+    auto refused_hash = limited.pbkdf2_sha256("password", costly);
+    auto refused_decode = limited.decode(stored);
+    ASSERT_FALSE(refused_hash.has_value());
+    ASSERT_FALSE(refused_decode.has_value());
+    EXPECT_EQ(refused_hash.error().code, ErrorCode::invalid_argument);
+    EXPECT_EQ(refused_decode.error().code, ErrorCode::invalid_argument);
+
+    // the limits outlive the hash they accepted
+    ASSERT_TRUE(limited.pbkdf2_sha256("password", limits.pbkdf2).has_value());
+    EXPECT_FALSE(limited.decode(stored).has_value());
+
+    limits.pbkdf2 = costly;
+    limited.set_limits(limits);
+    ASSERT_TRUE(limited.decode(stored).has_value());
+    EXPECT_TRUE(limited.verify("password").value_or(false));
 }
 
 } // namespace test

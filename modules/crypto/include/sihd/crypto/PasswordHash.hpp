@@ -32,6 +32,14 @@ struct Pbkdf2Params
         uint32_t iterations = 600000;
 };
 
+// the highest cost of each param, also the most a stored string can make verify compute
+struct PasswordHashLimits
+{
+        Argon2Params argon2id = {.memory_kib = 1 << 20, .iterations = 100, .parallelism = 64};
+        ScryptParams scrypt = {.log2_n = 20, .block_size = 32, .parallelism = 64};
+        Pbkdf2Params pbkdf2 = {.iterations = 10'000'000};
+};
+
 // encoded as a PHC string: $<algorithm>$<params>$<salt>$<hash>, base64 without padding
 class PasswordHash
 {
@@ -48,6 +56,9 @@ class PasswordHash
 
         // holds no hash: verify fails with not_initialized, encode is empty
         PasswordHash();
+
+        // params over the limits are invalid_argument, to hash as to decode
+        void set_limits(const PasswordHashLimits & limits);
 
         // random 16 bytes salt, 32 bytes hash (pbkdf2: the digest size); a failure keeps the hash
         sihd::util::Result<void> argon2id(std::string_view password, const Argon2Params & params = {});
@@ -68,10 +79,10 @@ class PasswordHash
         const std::vector<uint8_t> & hash() const;
 
     private:
-        PasswordHash(Algorithm algorithm, Params params, std::vector<uint8_t> salt, std::vector<uint8_t> hash);
-
         sihd::util::Result<void> _generate(Algorithm algorithm, Params params, std::string_view password);
+        void _assign(Algorithm algorithm, Params params, std::vector<uint8_t> salt, std::vector<uint8_t> hash);
 
+        PasswordHashLimits _limits;
         Algorithm _algorithm;
         Params _params;
         std::vector<uint8_t> _salt;

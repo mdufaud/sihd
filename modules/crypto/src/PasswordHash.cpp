@@ -40,6 +40,8 @@ constexpr size_t sha512_size = 64;
 // PHC string format minimums
 constexpr size_t min_salt_size = 8;
 constexpr size_t min_hash_size = 4;
+constexpr size_t max_salt_size = 128;
+constexpr size_t max_hash_size = 128;
 // argon2 specification version 1.3
 constexpr uint32_t argon2_version = 0x13;
 
@@ -86,6 +88,33 @@ struct ParamsFormatter
 
         std::string operator()(const Pbkdf2Params & params) const { return fmt::format("i={}", params.iterations); }
 };
+
+struct WithinLimits
+{
+        const PasswordHashLimits & limits;
+
+        bool operator()(const Argon2Params & params) const
+        {
+            return params.memory_kib <= limits.argon2id.memory_kib && params.iterations <= limits.argon2id.iterations
+                   && params.parallelism <= limits.argon2id.parallelism;
+        }
+
+        bool operator()(const ScryptParams & params) const
+        {
+            return params.log2_n <= limits.scrypt.log2_n && params.block_size <= limits.scrypt.block_size
+                   && params.parallelism <= limits.scrypt.parallelism;
+        }
+
+        bool operator()(const Pbkdf2Params & params) const { return params.iterations <= limits.pbkdf2.iterations; }
+};
+
+Result<void> check_limits(const PasswordHash::Params & params, const PasswordHashLimits & limits)
+{
+    if (!std::visit(WithinLimits {limits}, params))
+        return std::unexpected(
+            Error(invalid_argument, "params '{}' exceed the limits", std::visit(ParamsFormatter {}, params)));
+    return {};
+}
 
 Result<std::vector<uint8_t>> run_kdf(const char *name, OSSL_PARAM *params, size_t size);
 
@@ -275,16 +304,15 @@ Result<PasswordHash::Params> decode_params(Algorithm algorithm, std::string_view
 
 PasswordHash::PasswordHash(): _algorithm(Algorithm::argon2id) {}
 
-PasswordHash::PasswordHash(Algorithm algorithm, Params params, std::vector<uint8_t> salt, std::vector<uint8_t> hash):
-    _algorithm(algorithm),
-    _params(std::move(params)),
-    _salt(std::move(salt)),
-    _hash(std::move(hash))
+void PasswordHash::set_limits(const PasswordHashLimits & limits)
 {
+    _limits = limits;
 }
 
 Result<void> PasswordHash::_generate(Algorithm algorithm, Params params, std::string_view password)
 {
+    auto within_limits = check_limits(params, _limits);
+    SIHD_UNEXPECTED_RETURN(within_limits);
     std::vector<uint8_t> salt(salt_size);
     ERR_clear_error();
     if (RAND_bytes(salt.data(), static_cast<int>(salt.size())) != 1)
@@ -292,8 +320,16 @@ Result<void> PasswordHash::_generate(Algorithm algorithm, Params params, std::st
     const size_t size = algorithm == Algorithm::pbkdf2_sha512 ? sha512_size : hash_size;
     auto hash = std::visit(Deriver {algorithm, password, salt, size}, params);
     SIHD_UNEXPECTED_RETURN(hash);
-    *this = PasswordHash(algorithm, std::move(params), std::move(salt), std::move(*hash));
+    this->_assign(algorithm, std::move(params), std::move(salt), std::move(*hash));
     return {};
+}
+
+void PasswordHash::_assign(Algorithm algorithm, Params params, std::vector<uint8_t> salt, std::vector<uint8_t> hash)
+{
+    _algorithm = algorithm;
+    _params = std::move(params);
+    _salt = std::move(salt);
+    _hash = std::move(hash);
 }
 
 Result<void> PasswordHash::argon2id(std::string_view password, const Argon2Params & params)
@@ -323,6 +359,8 @@ Result<void> PasswordHash::decode(std::string_view phc)
     Splitter splitter('$');
     splitter.set_empty_delimitations(true);
     const std::vector<std::string_view> fields = splitter.split_view(phc.substr(1));
+    if (fields.empty())
+        return std::unexpected(Error(invalid_argument, "PHC string '{}' has no fields", phc));
 
     const auto known = std::ranges::find(algorithm_ids, fields[0], &AlgorithmId::id);
     if (known == algorithm_ids.end())
@@ -349,16 +387,24 @@ Result<void> PasswordHash::decode(std::string_view phc)
     if (salt->size() < min_salt_size)
         return std::unexpected(
             Error(invalid_argument, "PHC salt of {} bytes is under {}", salt->size(), min_salt_size));
+    if (salt->size() > max_salt_size)
+        return std::unexpected(
+            Error(invalid_argument, "PHC salt of {} bytes is above {}", salt->size(), max_salt_size));
 
     auto hash = decode_base64(hash_field);
     SIHD_UNEXPECTED_RETURN(hash);
     if (hash->size() < min_hash_size)
         return std::unexpected(
             Error(invalid_argument, "PHC hash of {} bytes is under {}", hash->size(), min_hash_size));
+    if (hash->size() > max_hash_size)
+        return std::unexpected(
+            Error(invalid_argument, "PHC hash of {} bytes is above {}", hash->size(), max_hash_size));
 
     auto params = decode_params(known->algorithm, params_field, hash->size());
     SIHD_UNEXPECTED_RETURN(params);
-    *this = PasswordHash(known->algorithm, std::move(*params), std::move(*salt), std::move(*hash));
+    auto within_limits = check_limits(*params, _limits);
+    SIHD_UNEXPECTED_RETURN(within_limits);
+    this->_assign(known->algorithm, std::move(*params), std::move(*salt), std::move(*hash));
     return {};
 }
 
