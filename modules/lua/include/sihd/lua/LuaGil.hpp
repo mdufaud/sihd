@@ -1,6 +1,7 @@
 #ifndef __SIHD_LUA_LUAGIL_HPP__
 #define __SIHD_LUA_LUAGIL_HPP__
 
+#include <memory>
 #include <thread>
 
 #include <sihd/util/Waitable.hpp>
@@ -44,7 +45,7 @@ class LuaGilGuard
         LuaGilGuard & operator=(const LuaGilGuard &) = delete;
 
     private:
-        LuaGil *_gil;
+        std::shared_ptr<LuaGil> _gil;
 };
 
 class LuaGilRelease
@@ -57,7 +58,7 @@ class LuaGilRelease
         LuaGilRelease & operator=(const LuaGilRelease &) = delete;
 
     private:
-        LuaGil *_gil;
+        std::shared_ptr<LuaGil> _gil;
         int _depth;
 };
 

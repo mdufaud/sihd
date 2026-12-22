@@ -442,7 +442,7 @@ void LuaHttpApi::load_base(Vm & vm)
         .endClass()
         .beginClass<WebService>("WebService")
         .addFunction("set_entry_point",
-                     // The handler fires on a server worker thread: give it its own LuaThreadRunner (coroutine +
+                     // The handler fires on a server worker thread: give it its own LuaCallback (anchored coroutine +
                      // universe-GIL guard, like channel observers) in a shared_ptr, safe across route-table copies
                      checked<+[](WebService *self,
                                  const std::string & path,
@@ -455,19 +455,13 @@ void LuaHttpApi::load_base(Vm & vm)
                          HttpRequest::RequestType type = HttpRequest::Get;
                          if (method.isString())
                              type = HttpRequest::type_from_str(method.tostring());
-                         Vm current_vm(state);
-                         lua_State *new_thread = current_vm.new_luathread();
-                         auto runner = std::make_shared<LuaUtilApi::LuaThreadRunner>(fun);
-                         if (new_thread != nullptr)
-                             runner->new_lua_state(new_thread);
+                         auto runner = std::make_shared<LuaUtilApi::LuaCallback>(state, fun);
                          self->set_entry_point(
                              path,
                              [runner](const HttpRequest & req, HttpResponse & resp) {
                                  // luabridge pushes registered classes as non-const userdata; the
                                  // handler only reads the request, so the const_cast is safe.
-                                 runner->call_lua_method_noret<HttpRequest *, HttpResponse *>(
-                                     const_cast<HttpRequest *>(&req),
-                                     &resp);
+                                 runner->notify<HttpRequest *, HttpResponse *>(const_cast<HttpRequest *>(&req), &resp);
                              },
                              type);
                          return {};

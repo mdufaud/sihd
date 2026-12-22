@@ -84,4 +84,13 @@ TEST_F(TestLuaSysApi, test_luasys_proc)
     this->do_script("test/sys/lua/test_proc.lua");
 }
 
+TEST_F(TestLuaSysApi, test_luasys_file_write_rejects_a_count_past_the_string)
+{
+    LuaUtilApi::load_base(_vm);
+    LuaSysApi::load_base(_vm);
+    LuaSysApi::load_files(_vm);
+
+    this->expect_script_passes_in_child("test/sys/lua/test_file_write_bounds.lua");
+}
+
 } // namespace test

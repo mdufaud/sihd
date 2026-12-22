@@ -291,7 +291,8 @@ bool Channel::_write(const ArrByteView & arr_view, size_t byte_offset, bool fit_
     {
         std::lock_guard lock(_arr_mutex);
         const size_t needed = arr_view.byte_size() + byte_offset;
-        if (needed > _array_ptr->byte_size() && (!_resizable || needed > _array_ptr->byte_capacity()))
+        const bool wraps = needed < byte_offset;
+        if (wraps || (needed > _array_ptr->byte_size() && (!_resizable || needed > _array_ptr->byte_capacity())))
         {
             SIHD_LOG(error,
                      "Channel: cannot write {} bytes at {} offset into {} bytes",

@@ -1,3 +1,6 @@
+#include <set>
+#include <vector>
+
 #include <sihd/core/ACoreObject.hpp>
 #include <sihd/core/Channel.hpp>
 #include <sihd/core/ChannelWaiter.hpp>
@@ -32,14 +35,109 @@ namespace
 {
 
 std::mutex handler_map_mutex;
-std::map<lua_State *, std::unique_ptr<LuaCoreApi::LuaChannelHandler>> handler_map;
+// never destroyed: channels may keep a pointer to their handler past the universe and the process exit
+auto & handler_map = *new std::map<lua_State *, std::unique_ptr<LuaCoreApi::LuaChannelHandler>>;
+
+class LuaChannelWaiter;
+// waiters are only touched under the lua lock of their universe, the set itself is shared by universes
+std::mutex waiters_mutex;
+auto & waiters = *new std::set<LuaChannelWaiter *>;
+
+// a waiter keeps its channel: the userdata is anchored in the registry while the waiter observes it
+class LuaChannelWaiter: public ChannelWaiter
+{
+    public:
+        LuaChannelWaiter(Channel *channel, lua_State *universe, const LuaGilRelease &):
+            ChannelWaiter(channel),
+            _universe(universe),
+            _channel(universe)
+        {
+        }
+
+        ~LuaChannelWaiter()
+        {
+            {
+                std::lock_guard lock(waiters_mutex);
+                waiters.erase(this);
+            }
+            LuaGilRelease release(_universe);
+            this->clear();
+        }
+
+        lua_State *universe() const { return _universe; }
+
+        // under the lua lock, the channel userdata being at index of the stack
+        void anchor(lua_State *state, int index)
+        {
+            lua_pushvalue(state, index);
+            lua_xmove(state, _universe, 1);
+            _channel = luabridge::LuaRef::fromStack(_universe);
+        }
+
+        void drop_anchor() { _channel = luabridge::LuaRef(_universe); }
+
+        // before lua_close: the channels it frees must have no observer left
+        static void detach_all(lua_State *universe)
+        {
+            std::vector<LuaChannelWaiter *> detached;
+            {
+                std::lock_guard lock(waiters_mutex);
+                for (LuaChannelWaiter *waiter : waiters)
+                {
+                    if (waiter->universe() == universe)
+                        detached.push_back(waiter);
+                }
+            }
+            LuaGilRelease release(universe);
+            for (LuaChannelWaiter *waiter : detached)
+                waiter->clear();
+        }
+
+    private:
+        lua_State *_universe;
+        luabridge::LuaRef _channel;
+};
+
+// every C++ local dies in here: the factory raises from a frame that only holds the waiter pointer
+int new_waiter(lua_State *state, LuaChannelWaiter *& waiter)
+{
+    auto channel = luabridge::Stack<Channel *>::get(state, 2);
+    if (!channel || *channel == nullptr)
+        return push_error(state, Error(ErrorCode::invalid_argument, "ChannelWaiter: expected a channel"));
+    lua_State *universe = Vm::main_state(state);
+    try
+    {
+        waiter = new LuaChannelWaiter(*channel, universe, LuaGilRelease(state));
+    }
+    catch (const std::exception & exception)
+    {
+        return push_error(state, error_from_exception(exception));
+    }
+    waiter->anchor(state, 2);
+    {
+        std::lock_guard lock(waiters_mutex);
+        waiters.insert(waiter);
+    }
+    Vm::at_close(universe, &waiters, &LuaChannelWaiter::detach_all);
+    return 0;
+}
+
+// the channel observers may be in another thread waiting for the lua lock
+template <typename T>
+bool write_released(Channel *self, size_t idx, T value, lua_State *state)
+{
+    LuaGilRelease release(state);
+    return self->write<T>(idx, value);
+}
 
 } // namespace
 
 LuaCoreApi::LuaChannelHandler *LuaCoreApi::get_handler(lua_State *state)
 {
+    // called from a coroutine by an observer
+    lua_State *universe = Vm::main_state(state);
     std::lock_guard lock(handler_map_mutex);
-    auto it = handler_map.find(state);
+    auto it = handler_map.find(universe);
     if (it != handler_map.end())
         return it->second.get();
     return nullptr;
@@ -47,16 +145,27 @@ LuaCoreApi::LuaChannelHandler *LuaCoreApi::get_handler(lua_State *state)
 
 void LuaCoreApi::unload(Vm & vm)
 {
-    std::lock_guard lock(handler_map_mutex);
-    handler_map.erase(vm.lua_state());
+    LuaChannelHandler *handler = LuaCoreApi::get_handler(vm.lua_state());
+    if (handler == nullptr)
+        return;
+    LuaGilGuard guard(vm.lua_state());
+    handler->retire();
 }
 
 void LuaCoreApi::load(Vm & vm)
 {
+    lua_State *universe = Vm::main_state(vm.lua_state());
     {
         std::lock_guard lock(handler_map_mutex);
-        handler_map[vm.lua_state()] = std::make_unique<LuaChannelHandler>(vm.lua_state());
+        std::unique_ptr<LuaChannelHandler> & handler = handler_map[universe];
+        if (handler == nullptr)
+            handler = std::make_unique<LuaChannelHandler>(universe);
     }
+    Vm::at_close(universe, &handler_map, [](lua_State *closing) {
+        LuaChannelHandler *handler = LuaCoreApi::get_handler(closing);
+        if (handler != nullptr)
+            handler->retire();
+    });
 
     luabridge::getGlobalNamespace(vm.lua_state())
         .beginNamespace("sihd")
@@ -72,14 +181,14 @@ void LuaCoreApi::load(Vm & vm)
         .addFunction(
             "add_channel",
             static_cast<Channel *(Device::*)(const std::string &, std::string_view, size_t)>(&Device::add_channel))
-        .addFunction("setup", static_cast<bool (Device::*)()>(&ACoreService::setup))
-        .addFunction("init", static_cast<bool (Device::*)()>(&ACoreService::init))
-        .addFunction("start", static_cast<bool (Device::*)()>(&ACoreService::start))
-        .addFunction("stop", static_cast<bool (Device::*)()>(&ACoreService::stop))
-        .addFunction("reset", static_cast<bool (Device::*)()>(&ACoreService::reset))
+        .addFunction("setup", &LuaUtilApi::released<&AService::setup, Device>)
+        .addFunction("init", &LuaUtilApi::released<&AService::init, Device>)
+        .addFunction("start", &LuaUtilApi::released<&AService::start, Device>)
+        .addFunction("stop", &LuaUtilApi::released<&AService::stop, Device>)
+        .addFunction("reset", &LuaUtilApi::released<&AService::reset, Device>)
         .addFunction("is_running", static_cast<bool (Device::*)() const>(&ACoreService::is_running))
-        .addFunction("device_state", &Device::device_state)
-        .addFunction("device_state_str", &Device::device_state_str)
+        .addFunction("device_state", &LuaUtilApi::released<&Device::device_state, Device>)
+        .addFunction("device_state_str", &LuaUtilApi::released<&Device::device_state_str, Device>)
         .addFunction(
             "service_ctrl",
             +[](Device *self) -> ServiceController * {
@@ -93,7 +202,7 @@ void LuaCoreApi::load(Vm & vm)
         .deriveClass<Channel, Named>("Channel")
         .addConstructorFrom<SmartNodePtr<Channel>, void(const std::string &, const std::string &, size_t, Node *)>()
         .addFunction("set_write_on_change", &Channel::set_write_on_change)
-        .addFunction("notify", &Channel::notify)
+        .addFunction("notify", &LuaUtilApi::released<&Channel::notify, Channel>)
         .addFunction("timestamp", &Channel::timestamp)
         .addFunction("size", &Channel::size)
         .addFunction("capacity", &Channel::capacity)
@@ -125,43 +234,47 @@ void LuaCoreApi::load(Vm & vm)
             }>)
         .addFunction(
             "copy_to",
-            +[](Channel *self, IArray *array_ptr) { return self->copy_to(*array_ptr); })
+            +[](Channel *self, IArray *array_ptr, lua_State *state) {
+                LuaGilRelease release(state);
+                return self->copy_to(*array_ptr);
+            })
         .addFunction(
             "write_array",
-            +[](Channel *self, const IArray *array_ptr) {
+            +[](Channel *self, const IArray *array_ptr, lua_State *state) {
+                LuaGilRelease release(state);
                 return array_ptr != nullptr ? self->write(*array_ptr) : false;
             })
         .addFunction(
             "write",
-            +[](Channel *self, size_t idx, luabridge::LuaRef arg) {
+            +[](Channel *self, size_t idx, luabridge::LuaRef arg, lua_State *state) {
                 if (self->array() == nullptr)
                     return false;
                 switch (self->array()->data_type())
                 {
                     case TYPE_BOOL:
-                        return self->write<bool>(idx, static_cast<bool>(arg));
+                        return write_released<bool>(self, idx, static_cast<bool>(arg), state);
                     case TYPE_CHAR:
-                        return self->write<char>(idx, static_cast<char>(arg));
+                        return write_released<char>(self, idx, static_cast<char>(arg), state);
                     case TYPE_BYTE:
-                        return self->write<int8_t>(idx, static_cast<int8_t>(arg));
+                        return write_released<int8_t>(self, idx, static_cast<int8_t>(arg), state);
                     case TYPE_UBYTE:
-                        return self->write<uint8_t>(idx, static_cast<uint8_t>(arg));
+                        return write_released<uint8_t>(self, idx, static_cast<uint8_t>(arg), state);
                     case TYPE_SHORT:
-                        return self->write<int16_t>(idx, static_cast<int16_t>(arg));
+                        return write_released<int16_t>(self, idx, static_cast<int16_t>(arg), state);
                     case TYPE_USHORT:
-                        return self->write<uint16_t>(idx, static_cast<uint16_t>(arg));
+                        return write_released<uint16_t>(self, idx, static_cast<uint16_t>(arg), state);
                     case TYPE_INT:
-                        return self->write<int32_t>(idx, static_cast<int32_t>(arg));
+                        return write_released<int32_t>(self, idx, static_cast<int32_t>(arg), state);
                     case TYPE_UINT:
-                        return self->write<uint32_t>(idx, static_cast<uint32_t>(arg));
+                        return write_released<uint32_t>(self, idx, static_cast<uint32_t>(arg), state);
                     case TYPE_LONG:
-                        return self->write<int64_t>(idx, static_cast<int64_t>(arg));
+                        return write_released<int64_t>(self, idx, static_cast<int64_t>(arg), state);
                     case TYPE_ULONG:
-                        return self->write<uint64_t>(idx, static_cast<uint64_t>(arg));
+                        return write_released<uint64_t>(self, idx, static_cast<uint64_t>(arg), state);
                     case TYPE_FLOAT:
-                        return self->write<float>(idx, static_cast<float>(arg));
+                        return write_released<float>(self, idx, static_cast<float>(arg), state);
                     case TYPE_DOUBLE:
-                        return self->write<double>(idx, static_cast<double>(arg));
+                        return write_released<double>(self, idx, static_cast<double>(arg), state);
                     default:
                         return false;
                 }
@@ -218,26 +331,52 @@ void LuaCoreApi::load(Vm & vm)
         .endClass()
         .deriveClass<ACoreObject, Named>("ACoreObject")
         .addFunction("set_conf", checked<&LuaUtilApi::configurable_set_conf<ACoreObject>>)
-        .addFunction("setup", static_cast<bool (ACoreObject::*)()>(&ACoreService::setup))
-        .addFunction("init", static_cast<bool (ACoreObject::*)()>(&ACoreService::init))
-        .addFunction("start", static_cast<bool (ACoreObject::*)()>(&ACoreService::start))
-        .addFunction("stop", static_cast<bool (ACoreObject::*)()>(&ACoreService::stop))
-        .addFunction("reset", static_cast<bool (ACoreObject::*)()>(&ACoreService::reset))
+        .addFunction("setup", &LuaUtilApi::released<&AService::setup, ACoreObject>)
+        .addFunction("init", &LuaUtilApi::released<&AService::init, ACoreObject>)
+        .addFunction("start", &LuaUtilApi::released<&AService::start, ACoreObject>)
+        .addFunction("stop", &LuaUtilApi::released<&AService::stop, ACoreObject>)
+        .addFunction("reset", &LuaUtilApi::released<&AService::reset, ACoreObject>)
         .addFunction("is_running", static_cast<bool (ACoreObject::*)() const>(&ACoreService::is_running))
         .endClass()
-        .beginClass<ChannelWaiter>("ChannelWaiter")
-        .addConstructor<void (*)(Channel *)>()
-        .addFunction("observe", &ObserverWaiter<Channel>::observe)
-        .addFunction("clear", &ObserverWaiter<Channel>::clear)
+        .beginClass<LuaChannelWaiter>("ChannelWaiter")
+        .addFactory(
+            +[](lua_State *L) -> LuaChannelWaiter * {
+                LuaChannelWaiter *waiter = nullptr;
+                if (new_waiter(L, waiter) < 0)
+                    lua_error(L);
+                return waiter;
+            },
+            +[](LuaChannelWaiter *waiter) { delete waiter; })
+        .addFunction(
+            "observe",
+            +[](LuaChannelWaiter *self, Channel *channel, lua_State *state) {
+                bool observed = false;
+                {
+                    LuaGilRelease release(state);
+                    observed = self->observe(channel);
+                }
+                if (observed)
+                    self->anchor(state, 2);
+                return observed;
+            })
+        .addFunction(
+            "clear",
+            +[](LuaChannelWaiter *self, lua_State *state) {
+                {
+                    LuaGilRelease release(state);
+                    self->clear();
+                }
+                self->drop_anchor();
+            })
         .addFunction(
             "wait",
-            +[](ChannelWaiter *self, uint32_t notifications, lua_State *state) {
+            +[](LuaChannelWaiter *self, uint32_t notifications, lua_State *state) {
                 LuaGilRelease release(state);
                 self->wait(notifications);
             })
         .addFunction(
             "wait_for",
-            +[](ChannelWaiter *self, luabridge::LuaRef duration, uint32_t notifications, lua_State *state) {
+            +[](LuaChannelWaiter *self, luabridge::LuaRef duration, uint32_t notifications, lua_State *state) {
                 Duration dur = sihd::lua::to_duration(duration);
                 LuaGilRelease release(state);
                 return self->wait_for(dur, notifications);
@@ -246,19 +385,23 @@ void LuaCoreApi::load(Vm & vm)
         // thread writes then waits, else a notification landing before the wait is missed
         .addFunction(
             "prev_wait",
-            +[](ChannelWaiter *self, uint32_t notifications, lua_State *state) {
+            +[](LuaChannelWaiter *self, uint32_t notifications, lua_State *state) {
                 LuaGilRelease release(state);
                 self->prev_wait(notifications);
             })
         .addFunction(
             "prev_wait_for",
-            +[](ChannelWaiter *self, luabridge::LuaRef duration, uint32_t notifications, lua_State *state) {
+            +[](LuaChannelWaiter *self, luabridge::LuaRef duration, uint32_t notifications, lua_State *state) {
                 Duration dur = sihd::lua::to_duration(duration);
                 LuaGilRelease release(state);
                 return self->prev_wait_for(dur, notifications);
             })
-        .addFunction("observing", &ObserverWaiter<Channel>::observing)
-        .addFunction("notifications", &ObserverWaiter<Channel>::notifications)
+        .addFunction(
+            "observing",
+            +[](LuaChannelWaiter *self) { return static_cast<Channel *>(self->observing()); })
+        .addFunction(
+            "notifications",
+            +[](LuaChannelWaiter *self) { return self->notifications(); })
         .endClass()
         .deriveClass<DevFilter, Device>("DevFilter")
         .addConstructorFrom<SmartNodePtr<DevFilter>, void(const std::string &, Node *)>()
@@ -298,41 +441,48 @@ void LuaCoreApi::load(Vm & vm)
         .endNamespace();
 }
 
-LuaCoreApi::LuaChannelHandler::LuaChannelHandler(lua_State *state): _state(state) {}
+LuaCoreApi::LuaChannelHandler::LuaChannelHandler([[maybe_unused]] lua_State *state) {}
 
 LuaCoreApi::LuaChannelHandler::~LuaChannelHandler() = default;
 
 void LuaCoreApi::LuaChannelHandler::handle(Channel *c)
 {
-    // GIL before _mutex_map: set_observer takes the map with the GIL held
-    LuaGilGuard guard(_state);
+    // not held during the call: the function may set or remove observers
+    std::shared_ptr<LuaUtilApi::LuaObserverSlot> slot;
     {
         std::lock_guard lock(_mutex_map);
         auto it = _map_handler.find(c);
         if (it == _map_handler.end())
             return;
-        it->second.thread_runner.call_lua_method_noret<Channel *>(c);
+        slot = it->second;
     }
+    slot->notify<Channel *>(c);
 }
 
 void LuaCoreApi::LuaChannelHandler::add_channel_obs(Channel *c, lua_State *state, luabridge::LuaRef ref)
 {
-    LuaSingleChannelHandler lsch(state, ref);
-    Vm current_vm(state);
-    lua_State *new_thread_state = current_vm.new_luathread();
-    if (new_thread_state == nullptr)
-        return;
-    lsch.thread_runner.new_lua_state(new_thread_state);
-    {
-        std::lock_guard lock(_mutex_map);
-        _map_handler.insert({c, std::move(lsch)});
-    }
+    auto slot = std::make_shared<LuaUtilApi::LuaObserverSlot>(state, ref);
+    std::lock_guard lock(_mutex_map);
+    // swapped so the replaced function is released once the map is unlocked
+    _map_handler[c].swap(slot);
 }
 
 void LuaCoreApi::LuaChannelHandler::remove_channel_obs(Channel *c)
 {
+    decltype(_map_handler)::node_type removed;
     std::lock_guard lock(_mutex_map);
-    _map_handler.erase(c);
+    removed = _map_handler.extract(c);
+}
+
+void LuaCoreApi::LuaChannelHandler::retire()
+{
+    decltype(_map_handler) retired;
+    {
+        std::lock_guard lock(_mutex_map);
+        retired.swap(_map_handler);
+    }
+    for (const auto & [_, slot] : retired)
+        slot->retire();
 }
 
 } // namespace sihd::lua

@@ -2,6 +2,7 @@
 #define __SIHD_CORE_CHANNEL_HPP__
 
 #include <atomic>
+#include <limits>
 #include <mutex>
 
 #include <sihd/util/ArrayView.hpp>
@@ -106,6 +107,9 @@ class Channel: public sihd::util::Named,
         bool write(size_t idx, T value)
         {
             static_assert(std::is_trivially_copyable_v<T>);
+            // the byte offset of a larger index wraps around to another element
+            if (idx > std::numeric_limits<size_t>::max() / _array_ptr->data_size())
+                return false;
             return this->write({(const int8_t *)&value, sizeof(T)}, _array_ptr->byte_index(idx));
         }
 

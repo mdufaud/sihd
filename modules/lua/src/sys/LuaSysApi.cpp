@@ -540,10 +540,18 @@ void LuaSysApi::load_files(Vm & vm)
         .addFunction("write_array", checked<+[](File *self, const IArray *array_ptr) {
                          return self->write(array_ptr->buf(), array_ptr->size());
                      }>)
-        .addFunction("write", checked<+[](File *self, const std::string & str, luabridge::LuaRef ref) {
+        .addFunction("write",
+                     checked<+[](File *self, const std::string & str, luabridge::LuaRef ref) -> Result<size_t> {
                          std::string_view view(str);
                          if (ref.isNumber())
-                             view.remove_suffix(static_cast<size_t>(ref));
+                         {
+                             // a negative count wraps around past the size
+                             const size_t count = static_cast<size_t>(ref);
+                             if (count > view.size())
+                                 return std::unexpected(
+                                     Error(ErrorCode::invalid_argument, "write: the count does not fit the string"));
+                             view.remove_suffix(count);
+                         }
                          return self->write(view);
                      }>)
         .addFunction("eof", &File::eof)

@@ -26,6 +26,10 @@ class AWorkerService: public AThreadedService,
         virtual bool on_work_start() = 0;
         virtual bool on_work_stop() = 0;
 
+        // after a stop: a stop from the worker thread itself leaves it to be joined
+        void join_worker();
+        bool is_worker_thread() const;
+
         std::atomic<bool> stop_requested;
 
     private:

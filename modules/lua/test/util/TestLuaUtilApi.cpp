@@ -96,4 +96,11 @@ TEST_F(TestLuaUtilApi, test_luautil_thread_stress)
     this->do_script("test/util/lua/test_thread_stress.lua");
 }
 
+TEST_F(TestLuaUtilApi, test_luautil_add_child_keeps_the_child_alive)
+{
+    LuaUtilApi::load_base(_vm);
+
+    this->expect_script_passes_in_child("test/util/lua/test_node_child_lifetime.lua");
+}
+
 } // namespace test

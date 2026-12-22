@@ -48,8 +48,10 @@ Scheduler::Scheduler(const std::string & name, Node *parent): Named(name, parent
 
 Scheduler::~Scheduler()
 {
-    if (this->is_running())
+    // is_running() is still false right after start(), before the thread runs
+    if (_service_controller.current_state != ThreadedServiceController::StartFailure)
         this->stop();
+    this->join_worker();
     this->clear_tasks();
 }
 
@@ -473,37 +475,33 @@ void Scheduler::clear_tasks()
 {
     this->_delete_trashed_tasks();
 
-    auto lock = _waitable_task.guard();
-
-    for (Task *task : _tasks_to_add)
+    std::vector<Task *> tasks_to_add;
+    std::multimap<Timestamp, Task *> task_map;
     {
-        if (task != nullptr)
-            delete task;
+        auto lock = _waitable_task.guard();
+        tasks_to_add.swap(_tasks_to_add);
+        task_map.swap(_task_map);
+        _next_run = Timestamp(0);
+        _task_map_seq.fetch_add(1, std::memory_order_release);
+        _waitable_task.notify();
     }
-    _tasks_to_add.clear();
 
-    for (auto & [_, task] : _task_map)
-    {
-        if (task != nullptr)
-            delete task;
-    }
-    _task_map.clear();
-    _next_run = Timestamp(0);
-    _task_map_seq.fetch_add(1, std::memory_order_release);
-
-    _waitable_task.notify();
+    // out of the lock: a task destructor may take a lock whose holder calls the scheduler
+    for (Task *task : tasks_to_add)
+        delete task;
+    for (auto & [_, task] : task_map)
+        delete task;
 }
 
 void Scheduler::_delete_trashed_tasks()
 {
-    auto lock = _waitable_task.guard();
-    for (Task *to_remove : _trash_task_list)
+    std::list<Task *> trashed;
     {
-        if (to_remove == nullptr)
-            continue;
-        delete to_remove;
+        auto lock = _waitable_task.guard();
+        trashed.swap(_trash_task_list);
     }
-    _trash_task_list.clear();
+    for (Task *to_remove : trashed)
+        delete to_remove;
 }
 
 SIHD_REGISTER_FACTORY(Scheduler);

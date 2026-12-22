@@ -46,14 +46,20 @@ void Synchronizer::sync()
 
 bool Synchronizer::sync(Duration timeout)
 {
-    const int32_t current_sync_round = _total_sync_round.load();
-    if (_sync_count.fetch_add(1) + 1 >= _wanted_count)
+    int32_t current_sync_round = 0;
+    bool completes_round = false;
     {
+        auto lock = _waitable.guard();
+        current_sync_round = _total_sync_round.load();
+        completes_round = _sync_count.fetch_add(1) + 1 >= _wanted_count;
+        if (completes_round)
         {
-            auto lock = _waitable.guard();
             _sync_count = 0;
             _total_sync_round.fetch_add(1);
         }
+    }
+    if (completes_round)
+    {
         _waitable.notify_all();
         return true;
     }
@@ -65,7 +71,15 @@ bool Synchronizer::sync(Duration timeout)
         _waitable.wait(pred);
         return true;
     }
-    return _waitable.wait_for(timeout, pred);
+    if (_waitable.wait_for(timeout, pred))
+        return true;
+
+    auto lock = _waitable.guard();
+    // the round may have completed since the timeout
+    if (pred())
+        return true;
+    _sync_count.fetch_sub(1);
+    return false;
 }
 
 } // namespace sihd::util

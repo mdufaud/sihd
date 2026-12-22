@@ -87,6 +87,11 @@ void TreeMonitor::ChannelEntry::after_notification([[maybe_unused]] Channel *sen
     monitor->_notify_end(this);
 }
 
+void TreeMonitor::ChannelEntry::on_observable_destroyed()
+{
+    channel = nullptr;
+}
+
 void TreeMonitor::ChannelEntry::before_observer([[maybe_unused]] IHandler<Channel *> *obs,
                                                 [[maybe_unused]] Channel *sender)
 {
@@ -110,10 +115,10 @@ const TreeMonitorEvent::Observer & TreeMonitor::ChannelEntry::_observer(IHandler
     if (it != labels.end())
         return *it;
     // sizes diverge only when an observer came or went
-    if (labels.size() >= channel->observers_count())
+    if (labels.size() >= channel.load()->observers_count())
     {
         std::set<const IHandler<Channel *> *> live;
-        channel->for_each_observer([&live](IHandler<Channel *> *observer) { live.insert(observer); });
+        channel.load()->for_each_observer([&live](IHandler<Channel *> *observer) { live.insert(observer); });
         std::erase_if(labels, [&live](const TreeMonitorEvent::Observer & observer) {
             return live.contains(observer.handler) == false;
         });
@@ -287,7 +292,7 @@ void TreeMonitor::_detach(bool notify)
     // liveness comes from a walk of the roots: stale entries of destroyed children are dropped undereferenced
     std::set<const Named *> nameds;
     std::set<const AService *> services;
-    std::vector<Channel *> channels;
+    std::vector<std::pair<Channel *, ChannelEntry *>> channels;
     std::vector<ServiceController *> ctrls;
     std::vector<Event> detached;
     {
@@ -297,8 +302,9 @@ void TreeMonitor::_detach(bool notify)
 
         for (auto & [channel, entry] : _channels)
         {
-            if (nameds.contains(channel))
-                channels.push_back(entry->channel);
+            // removed from the tree or not, a live channel must lose its watcher
+            if (Channel *live = entry->channel; live != nullptr)
+                channels.emplace_back(live, entry.get());
             if (notify)
             {
                 detached.push_back(this->_make_event(Event::channel_detached, entry->path, this->now()));
@@ -324,8 +330,11 @@ void TreeMonitor::_detach(bool notify)
     _waitable.notify_all();
 
     // lock order: set_watcher takes the channel lock
-    for (Channel *channel : channels)
-        channel->set_watcher(nullptr);
+    for (const auto & [channel, entry] : channels)
+    {
+        if (channel->watcher() == entry)
+            channel->set_watcher(nullptr);
+    }
     for (ServiceController *ctrl : ctrls)
         ctrl->remove_observer(this);
 
@@ -656,7 +665,7 @@ void TreeMonitor::_notify_begin(ChannelEntry *entry)
 
     Event event = this->_make_event(Event::write_begin, entry->path, this->now());
     event.channel = entry->channel;
-    event.value = entry->channel->clone_array();
+    event.value = entry->channel.load()->clone_array();
     entry->write_begin = event.timestamp;
     this->_dispatch(std::move(event));
 }
@@ -772,8 +781,16 @@ void TreeMonitor::_dispatch_loop()
             this->for_each_observer([&observers](IHandler<Event *> *obs) { observers.push_back(obs); });
             for (IHandler<Event *> *obs : observers)
             {
-                if (this->is_observer(obs))
+                if (this->is_observer(obs) == false)
+                    continue;
+                try
+                {
                     obs->handle(&*event);
+                }
+                catch (const std::exception & err)
+                {
+                    SIHD_LOG(error, "TreeMonitor: subscriber raised exception: {}", err.what());
+                }
             }
         }
 

@@ -1,7 +1,9 @@
 #ifndef __SIHD_LUA_LUACOREAPI_HPP__
 #define __SIHD_LUA_LUACOREAPI_HPP__
 
+#include <map>
 #include <memory>
+#include <mutex>
 
 // clang-format off
 #include <sihd/lua/Vm.hpp>
@@ -29,25 +31,14 @@ class LuaCoreApi
 
                 void add_channel_obs(sihd::core::Channel *c, lua_State *state, luabridge::LuaRef ref);
                 void remove_channel_obs(sihd::core::Channel *c);
+                // releases every function, the handler stays: channels may still point to it
+                void retire();
 
             protected:
                 bool handle_channel_thread();
 
             private:
-                struct LuaSingleChannelHandler
-                {
-                        LuaSingleChannelHandler(lua_State *state, luabridge::LuaRef ref):
-                            state(state),
-                            thread_runner(ref)
-                        {
-                        }
-
-                        lua_State *state;
-                        LuaUtilApi::LuaThreadRunner thread_runner;
-                };
-
-                lua_State *_state;
-                std::map<sihd::core::Channel *, LuaSingleChannelHandler> _map_handler;
+                std::map<sihd::core::Channel *, std::shared_ptr<LuaUtilApi::LuaObserverSlot>> _map_handler;
                 std::mutex _mutex_map;
         };
 

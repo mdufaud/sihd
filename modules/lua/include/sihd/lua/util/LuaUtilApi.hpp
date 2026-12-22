@@ -269,6 +269,43 @@ class LuaUtilApi
                 LuaCoroutine _coroutine;
         };
 
+        // a C++ observable may still notify it after its universe closed: it then calls nothing
+        class LuaObserverSlot
+        {
+            public:
+                LuaObserverSlot(lua_State *state, luabridge::LuaRef function);
+
+                lua_State *universe() const { return _universe; }
+
+                template <typename... Args>
+                void notify(Args... args)
+                {
+                    // taken before the lua lock, retire() does the same
+                    std::lock_guard calling(_mutex);
+                    LuaGilGuard guard(_universe);
+                    // a copy: the function may drop the slot it is called from
+                    const std::shared_ptr<LuaCallback> callback = _callback;
+                    if (callback != nullptr)
+                        callback->notify<Args...>(args...);
+                }
+
+                // under the lua lock: waits for the call in flight and releases the function
+                void retire();
+
+            private:
+                lua_State *_universe;
+                std::recursive_mutex _mutex;
+                std::shared_ptr<LuaCallback> _callback;
+        };
+
+        // calls a blocking C++ method without the lua lock: the threads it waits for may want it
+        template <auto Method, typename T>
+        static auto released(T *self, lua_State *state)
+        {
+            LuaGilRelease release(state);
+            return (self->*Method)();
+        }
+
         // the script functions observing an Observable<T>, until remove_all
         template <typename T>
         class LuaObservers
@@ -281,10 +318,12 @@ class LuaUtilApi
                                                                  "add_observer: expected a function"));
                     auto handler = std::make_unique<Handler>(function.state(), function);
                     Handler *added = handler.get();
+                    lua_State *universe = added->slot.universe();
                     {
                         std::lock_guard lock(mutex());
                         handlers().emplace(owner, std::move(handler));
                     }
+                    Vm::at_close(universe, &handlers(), &LuaObservers::retire);
                     LuaGilRelease release(function.state());
                     owner->add_observer(added);
                     return {};
@@ -309,13 +348,28 @@ class LuaUtilApi
                 class Handler: public sihd::util::IHandler<T *>
                 {
                     public:
-                        Handler(lua_State *state, luabridge::LuaRef function): _callback(state, function) {}
+                        Handler(lua_State *state, luabridge::LuaRef function): slot(state, function) {}
 
-                        void handle(T *owner) override { _callback.notify<T *>(owner); }
+                        void handle(T *owner) override { slot.template notify<T *>(owner); }
 
-                    private:
-                        LuaCallback _callback;
+                        LuaObserverSlot slot;
                 };
+
+                // the observable may already be destroyed: the handler stays, without its function
+                static void retire(lua_State *universe)
+                {
+                    std::vector<Handler *> retired;
+                    {
+                        std::lock_guard lock(mutex());
+                        for (const auto & [_, handler] : handlers())
+                        {
+                            if (handler->slot.universe() == universe)
+                                retired.push_back(handler.get());
+                        }
+                    }
+                    for (Handler *handler : retired)
+                        handler->slot.retire();
+                }
 
                 static std::mutex & mutex()
                 {
@@ -323,9 +377,10 @@ class LuaUtilApi
                     return instance;
                 }
 
+                // never destroyed: the universe holding the functions is closed by the end of the process
                 static std::multimap<T *, std::unique_ptr<Handler>> & handlers()
                 {
-                    static std::multimap<T *, std::unique_ptr<Handler>> instance;
+                    static auto & instance = *new std::multimap<T *, std::unique_ptr<Handler>>;
                     return instance;
                 }
         };

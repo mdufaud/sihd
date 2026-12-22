@@ -30,7 +30,9 @@ bool AThreadedService::do_start()
     if (_start_synchronised && _sync_ptr)
     {
         ret = this->on_start();
-        _sync_ptr->sync();
+        // no thread was started: nobody would meet the synchronisation
+        if (ret)
+            _sync_ptr->sync();
     }
     else
         ret = this->on_start();

@@ -1,5 +1,7 @@
 #include <pybind11/pybind11.h>
 
+#include <optional>
+
 #include <sihd/core/ACoreObject.hpp>
 #include <sihd/core/ChannelWaiter.hpp>
 #include <sihd/core/Core.hpp>
@@ -15,6 +17,7 @@
 #include <sihd/core/DevWorkerPool.hpp>
 #include <sihd/core/Device.hpp>
 #include <sihd/py/core/PyCoreApi.hpp>
+#include <sihd/py/util/PyUtilApi.hpp>
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/SmartNodePtr.hpp>
 
@@ -31,17 +34,25 @@ SIHD_LOGGER;
 namespace
 {
 
-struct PySingleChannelHandler
-{
-        PySingleChannelHandler(pybind11::function & fun): fun(fun) {}
-
-        pybind11::function fun;
-};
-
 std::mutex g_mutex_channel_handler_map;
 // never destroyed: the end of the interpreter forbids releasing a python object
-auto & g_single_channel_handler_map = *new std::map<sihd::core::Channel *, PySingleChannelHandler>;
+auto & g_single_channel_handler_map = *new std::map<sihd::core::Channel *, PyUtilApi::PyCallback>;
 PyCoreApi::PyChannelHandler g_channel_handler;
+
+// removing the observer waits for a notification in flight, which may want the GIL
+struct ReleasedDelete
+{
+        void operator()(ChannelWaiter *waiter) const
+        {
+            if (PyGILState_Check())
+            {
+                pybind11::gil_scoped_release release;
+                delete waiter;
+            }
+            else
+                delete waiter;
+        }
+};
 
 // observers may call back into python
 template <typename T>
@@ -250,10 +261,21 @@ void PyCoreApi::add_core_api(PyApi::PyModule & pymodule)
              pybind11::call_guard<pybind11::gil_scoped_release>())
         .def("is_running", static_cast<bool (ACoreObject::*)() const>(&ACoreService::is_running));
 
-    pybind11::class_<ChannelWaiter>(m_core, "ChannelWaiter")
-        .def(pybind11::init<Channel *>(), pybind11::keep_alive<1, 2>())
-        .def("observe", &ObserverWaiter<Channel>::observe)
-        .def("clear", &ObserverWaiter<Channel>::clear)
+    pybind11::class_<ChannelWaiter, std::unique_ptr<ChannelWaiter, ReleasedDelete>>(m_core, "ChannelWaiter")
+        // the waiter keeps its channels alive
+        .def(pybind11::init([](Channel *channel) {
+                 pybind11::gil_scoped_release release;
+                 return std::unique_ptr<ChannelWaiter, ReleasedDelete>(new ChannelWaiter(channel));
+             }),
+             pybind11::keep_alive<1, 2>())
+        .def(
+            "observe",
+            +[](ChannelWaiter *self, Channel *channel) {
+                pybind11::gil_scoped_release release;
+                return self->observe(channel);
+            },
+            pybind11::keep_alive<1, 2>())
+        .def("clear", &ObserverWaiter<Channel>::clear, pybind11::call_guard<pybind11::gil_scoped_release>())
         .def("wait", &ObserverWaiter<Channel>::wait, pybind11::call_guard<pybind11::gil_scoped_release>())
         .def("wait_for", &ObserverWaiter<Channel>::wait_for, pybind11::call_guard<pybind11::gil_scoped_release>())
         // prev_*: count notifications since the last wait, for a thread that writes then waits
@@ -261,7 +283,10 @@ void PyCoreApi::add_core_api(PyApi::PyModule & pymodule)
         .def("prev_wait_for",
              &ObserverWaiter<Channel>::prev_wait_for,
              pybind11::call_guard<pybind11::gil_scoped_release>())
-        .def("observing", &ObserverWaiter<Channel>::observing)
+        .def(
+            "observing",
+            +[](ChannelWaiter *self) { return static_cast<Channel *>(self->observing()); },
+            pybind11::return_value_policy::reference)
         .def("notifications",
              &ObserverWaiter<Channel>::notifications,
              pybind11::call_guard<pybind11::gil_scoped_release>());
@@ -315,27 +340,33 @@ PyCoreApi::PyChannelHandler::~PyChannelHandler() = default;
 
 void PyCoreApi::PyChannelHandler::handle(Channel *channel)
 {
-    // GIL must cover copy, call and destruction of the python function: all touch its refcount
-    pybind11::gil_scoped_acquire acquire;
-    pybind11::function fun;
+    std::optional<PyUtilApi::PyCallback> callback;
     {
         std::lock_guard lock(g_mutex_channel_handler_map);
         auto it = g_single_channel_handler_map.find(channel);
-        if (it == g_single_channel_handler_map.end())
-        {
-            channel->remove_observer(&g_channel_handler);
-            return;
-        }
-        fun = it->second.fun;
+        if (it != g_single_channel_handler_map.end())
+            callback = it->second;
     }
-    fun(channel);
+    if (!callback)
+    {
+        channel->remove_observer(&g_channel_handler);
+        return;
+    }
+    callback->run([channel](pybind11::function & function) {
+        function(pybind11::cast(channel, pybind11::return_value_policy::reference));
+    });
 }
 
 void PyCoreApi::PyChannelHandler::add_channel_obs(Channel *channel, pybind11::function & fun)
 {
     {
+        // the replaced function is released once the map is unlocked
+        std::optional<PyUtilApi::PyCallback> replaced;
+        PyUtilApi::PyCallback callback(fun);
         std::lock_guard lock(g_mutex_channel_handler_map);
-        g_single_channel_handler_map.insert({channel, fun});
+        auto [it, inserted] = g_single_channel_handler_map.try_emplace(channel, callback);
+        if (!inserted)
+            replaced = std::exchange(it->second, callback);
     }
     pybind11::gil_scoped_release release;
     channel->add_observer(&g_channel_handler);
@@ -344,8 +375,9 @@ void PyCoreApi::PyChannelHandler::add_channel_obs(Channel *channel, pybind11::fu
 void PyCoreApi::PyChannelHandler::remove_channel_obs(Channel *channel)
 {
     {
+        std::remove_reference_t<decltype(g_single_channel_handler_map)>::node_type removed;
         std::lock_guard lock(g_mutex_channel_handler_map);
-        g_single_channel_handler_map.erase(channel);
+        removed = g_single_channel_handler_map.extract(channel);
     }
     pybind11::gil_scoped_release release;
     channel->remove_observer(&g_channel_handler);

@@ -137,4 +137,14 @@ TEST_F(TestSynchronizer, test_synchronizer_timeout_success)
     EXPECT_EQ(sync.current_sync(), 0);
 }
 
+TEST_F(TestSynchronizer, test_synchronizer_timed_out_sync_leaves_no_count)
+{
+    Synchronizer sync;
+    ASSERT_TRUE(sync.init_sync(2));
+    ASSERT_FALSE(sync.sync(std::chrono::milliseconds(20)));
+
+    EXPECT_EQ(sync.current_sync(), 0);
+    EXPECT_FALSE(sync.sync(std::chrono::milliseconds(20)));
+}
+
 } // namespace test

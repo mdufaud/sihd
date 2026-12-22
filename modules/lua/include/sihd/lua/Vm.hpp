@@ -19,6 +19,7 @@ extern "C"
 
 #include <cstdint> // need this for LuaBridge
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -72,6 +73,12 @@ class Vm: public ILuaThreadStateHandler
 
         static Vm *get_vm(lua_State *state);
         static LuaGil *get_gil(lua_State *state);
+        // shared: the lock outlives the universe while a thread still waits on it
+        static std::shared_ptr<LuaGil> shared_gil(lua_State *state);
+        // the state owning the universe of a coroutine, to call from a thread holding its lock
+        static lua_State *main_state(lua_State *state);
+        // run by close_state() before lua_close, under the lua lock: detaches what still points into the universe
+        static void at_close(lua_State *state, const void *key, std::function<void(lua_State *)> hook);
 
     protected:
 
@@ -79,7 +86,7 @@ class Vm: public ILuaThreadStateHandler
         bool _state_ownership;
         lua_State *_state_ptr;
         // owned only by the state-creating Vm; borrowed by coroutine/non-owning Vm
-        std::unique_ptr<LuaGil> _gil_storage;
+        std::shared_ptr<LuaGil> _gil_storage;
         LuaGil *_gil = nullptr;
         int _coroutine_ref = LUA_NOREF;
         lua_State *_coroutine_parent = nullptr;

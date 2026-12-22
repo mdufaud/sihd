@@ -51,24 +51,38 @@ namespace
 {
 Logger g_lua_logger("sihd::lua");
 
-// Bridges an Observable<ServiceController> notification to a Lua callback; the notify may fire on
-// a service thread, so run through a LuaThreadRunner (own coroutine + universe GIL)
-class LuaServiceObserver: public IHandler<ServiceController *>
+// the parent userdata keeps the child one alive, both still collectable together
+void keep_alive(lua_State *state, int nurse, int patient)
 {
-    public:
-        LuaServiceObserver(lua_State *state, luabridge::LuaRef fun): _runner(fun)
-        {
-            Vm vm(state);
-            lua_State *thread = vm.new_luathread();
-            if (thread != nullptr)
-                _runner.new_lua_state(thread);
-        }
+    static const char anchors_key = 0;
 
-        void handle(ServiceController *ctrl) override { _runner.call_lua_method_noret<ServiceController *>(ctrl); }
+    if (lua_rawgetp(state, LUA_REGISTRYINDEX, &anchors_key) != LUA_TTABLE)
+    {
+        lua_pop(state, 1);
+        lua_newtable(state);
+        lua_createtable(state, 0, 1);
+        lua_pushliteral(state, "k");
+        lua_setfield(state, -2, "__mode");
+        lua_setmetatable(state, -2);
+        lua_pushvalue(state, -1);
+        lua_rawsetp(state, LUA_REGISTRYINDEX, &anchors_key);
+    }
 
-    private:
-        LuaUtilApi::LuaThreadRunner _runner;
-};
+    lua_pushvalue(state, nurse);
+    if (lua_rawget(state, -2) != LUA_TTABLE)
+    {
+        lua_pop(state, 1);
+        lua_newtable(state);
+        lua_pushvalue(state, nurse);
+        lua_pushvalue(state, -2);
+        lua_rawset(state, -4);
+    }
+
+    lua_pushvalue(state, patient);
+    lua_pushboolean(state, 1);
+    lua_rawset(state, -3);
+    lua_pop(state, 2);
+}
 
 template <typename T>
 Result<Array<T>> array_lua_new(luabridge::LuaRef ref)
@@ -226,8 +240,6 @@ void unbind_task_state(Task *task)
         lua_task->reset_lua_state();
 }
 
-std::mutex g_service_obs_mutex;
-std::multimap<ServiceController *, std::unique_ptr<LuaServiceObserver>> g_service_observers;
 } // namespace
 
 Duration to_duration(const luabridge::LuaRef & ref)
@@ -876,11 +888,18 @@ void LuaUtilApi::load_base(Vm & vm)
         .addFunction(
             "get_child",
             +[](Node *self, const std::string & name) -> Named * { return self->get_child(name); })
-        .addFunction("add_child", checked<+[](Node *self, Named *child) {
-                         return self->add_child(child, false);
+        .addFunction("add_child", checked<+[](Node *self, Named *child, lua_State *state) {
+                         auto added = self->add_child(child, false);
+                         if (added)
+                             keep_alive(state, 1, 2);
+                         return added;
                      }>)
-        .addFunction("add_child_name", checked<+[](Node *self, const std::string & name, Named *child) {
-                         return self->add_child(name, child, false);
+        .addFunction("add_child_name",
+                     checked<+[](Node *self, const std::string & name, Named *child, lua_State *state) {
+                         auto added = self->add_child(name, child, false);
+                         if (added)
+                             keep_alive(state, 1, 3);
+                         return added;
                      }>)
         .addFunction("remove_child", static_cast<bool (Node::*)(const Named *)>(&Node::remove_child))
         .addFunction("remove_child_name", static_cast<bool (Node::*)(const std::string &)>(&Node::remove_child))
@@ -937,11 +956,11 @@ void LuaUtilApi::load_base(Vm & vm)
          * Service
          */
         .beginClass<AService>("AService")
-        .addFunction("setup", &AService::setup)
-        .addFunction("init", &AService::init)
-        .addFunction("start", &AService::start)
-        .addFunction("stop", &AService::stop)
-        .addFunction("reset", &AService::reset)
+        .addFunction("setup", &released<&AService::setup, AService>)
+        .addFunction("init", &released<&AService::init, AService>)
+        .addFunction("start", &released<&AService::start, AService>)
+        .addFunction("stop", &released<&AService::stop, AService>)
+        .addFunction("reset", &released<&AService::reset, AService>)
         .addFunction("is_running", &AService::is_running)
         .addFunction(
             "service_ctrl",
@@ -954,36 +973,8 @@ void LuaUtilApi::load_base(Vm & vm)
         .addFunction(
             "state_str",
             +[](ServiceController *self) -> std::string { return ServiceController::state_str(self->state()); })
-        .addFunction(
-            "add_observer",
-            checked<+[](ServiceController *self, luabridge::LuaRef fun, lua_State *state) -> Result<void> {
-                if (fun.isFunction() == false)
-                    return std::unexpected(Error(ErrorCode::invalid_argument, "add_observer: expected a function"));
-                auto obs = std::make_unique<LuaServiceObserver>(state, fun);
-                LuaServiceObserver *ptr = obs.get();
-                {
-                    std::lock_guard lock(g_service_obs_mutex);
-                    g_service_observers.emplace(self, std::move(obs));
-                }
-                LuaGilRelease release(state);
-                self->add_observer(ptr);
-                return {};
-            }>)
-        .addFunction(
-            "remove_observers",
-            +[](ServiceController *self, lua_State *state) {
-                std::vector<std::unique_ptr<LuaServiceObserver>> removed;
-                {
-                    std::lock_guard lock(g_service_obs_mutex);
-                    auto range = g_service_observers.equal_range(self);
-                    for (auto it = range.first; it != range.second; ++it)
-                        removed.push_back(std::move(it->second));
-                    g_service_observers.erase(self);
-                }
-                LuaGilRelease release(state);
-                for (const auto & obs : removed)
-                    self->remove_observer(obs.get());
-            })
+        .addFunction("add_observer", checked<&LuaObservers<ServiceController>::add>)
+        .addFunction("remove_observers", &LuaObservers<ServiceController>::remove_all)
         .endClass()
         /**
          * Runnable
@@ -1025,9 +1016,39 @@ bool LuaUtilApi::LuaCoroutine::create()
     return parent.new_thread(_vm);
 }
 
-LuaUtilApi::LuaCallback::LuaCallback(lua_State *state, luabridge::LuaRef function): _runner(function)
+namespace
 {
-    _coroutine.set_state(state);
+
+// a LuaRef lives as long as the state it was made from: a script coroutine may be collected first
+luabridge::LuaRef on_main_state(luabridge::LuaRef ref)
+{
+    lua_State *main = Vm::main_state(ref.state());
+    ref.push();
+    lua_xmove(ref.state(), main, 1);
+    return luabridge::LuaRef::fromStack(main);
+}
+
+} // namespace
+
+LuaUtilApi::LuaObserverSlot::LuaObserverSlot(lua_State *state, luabridge::LuaRef function):
+    _universe(Vm::main_state(state)),
+    _callback(std::make_shared<LuaCallback>(state, function))
+{
+}
+
+void LuaUtilApi::LuaObserverSlot::retire()
+{
+    std::unique_lock calling(_mutex, std::defer_lock);
+    {
+        LuaGilRelease release(_universe);
+        calling.lock();
+    }
+    _callback.reset();
+}
+
+LuaUtilApi::LuaCallback::LuaCallback(lua_State *state, luabridge::LuaRef function): _runner(on_main_state(function))
+{
+    _coroutine.set_state(Vm::main_state(state));
     if (_coroutine.create())
         _runner.new_lua_state(_coroutine.state());
 }
@@ -1037,8 +1058,10 @@ LuaUtilApi::LuaScheduler::LuaScheduler(const std::string & name, Node *parent): 
 LuaUtilApi::LuaScheduler::~LuaScheduler()
 {
     // join before the coroutine anchor is destroyed
-    if (this->is_running())
+    if (_service_controller.current_state != ThreadedServiceController::StartFailure)
         this->stop();
+    LuaGilRelease release(_lua_coroutine.state());
+    this->join_worker();
 }
 
 bool LuaUtilApi::LuaScheduler::start()
@@ -1047,6 +1070,14 @@ bool LuaUtilApi::LuaScheduler::start()
         return false;
     if (this->is_running())
         return true;
+    if (this->is_worker_thread())
+        return false;
+
+    {
+        // a run stopped by one of its tasks still uses its coroutine until it is joined
+        LuaGilRelease release(_lua_coroutine.parent());
+        this->join_worker();
+    }
 
     if (_lua_coroutine.create() == false)
         return false;
@@ -1079,8 +1110,13 @@ bool LuaUtilApi::LuaScheduler::stop()
         LuaGilRelease release(_lua_coroutine.state());
         success = Scheduler::stop();
     }
-    if (success)
+    // from a task, the coroutine is the one running: left to the next start or stop
+    if (success && !this->is_worker_thread())
     {
+        {
+            LuaGilRelease release(_lua_coroutine.state());
+            this->join_worker();
+        }
         {
             // drop the coroutine pointer from every surviving task before the coroutine
             // is closed, so no task keeps a dangling _exec_state across a restart
@@ -1200,8 +1236,13 @@ void LuaUtilApi::LuaWorker::set_state(lua_State *state)
 
 bool LuaUtilApi::LuaWorker::start_worker(const std::string_view name)
 {
-    if (this->is_worker_started() == false)
+    if (this->is_worker_started() == false && !this->is_worker_thread())
     {
+        {
+            // a run stopped by its own method still uses its coroutine until it is joined
+            LuaGilRelease release(_lua_coroutine.state());
+            Worker::stop_worker();
+        }
         if (_lua_coroutine.create() == false)
             return false;
         _lua_runnable.new_lua_state(_lua_coroutine.state());
@@ -1217,8 +1258,12 @@ bool LuaUtilApi::LuaWorker::stop_worker()
         LuaGilRelease release(_lua_coroutine.state());
         ret = Worker::stop_worker();
     }
-    _lua_runnable.reset_lua_state();
-    _lua_coroutine.destroy();
+    // from the runnable, the coroutine is the one running: left to the next start or stop
+    if (!this->is_worker_thread())
+    {
+        _lua_runnable.reset_lua_state();
+        _lua_coroutine.destroy();
+    }
     return ret;
 }
 
@@ -1240,8 +1285,13 @@ void LuaUtilApi::LuaStepWorker::set_state(lua_State *state)
 
 bool LuaUtilApi::LuaStepWorker::start_worker(const std::string_view name)
 {
-    if (this->is_worker_started() == false)
+    if (this->is_worker_started() == false && !this->is_worker_thread())
     {
+        {
+            // a run stopped by its own method still uses its coroutine until it is joined
+            LuaGilRelease release(_lua_coroutine.state());
+            StepWorker::stop_worker();
+        }
         if (_lua_coroutine.create() == false)
             return false;
         _lua_runnable.new_lua_state(_lua_coroutine.state());
@@ -1257,8 +1307,12 @@ bool LuaUtilApi::LuaStepWorker::stop_worker()
         LuaGilRelease release(_lua_coroutine.state());
         ret = StepWorker::stop_worker();
     }
-    _lua_runnable.reset_lua_state();
-    _lua_coroutine.destroy();
+    // from the runnable, the coroutine is the one running: left to the next start or stop
+    if (!this->is_worker_thread())
+    {
+        _lua_runnable.reset_lua_state();
+        _lua_coroutine.destroy();
+    }
     return ret;
 }
 

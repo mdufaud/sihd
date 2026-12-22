@@ -58,7 +58,8 @@ class ObserverWaiter: public IHandler<T *>
         {
             auto lock = _waitable.guard();
             ++_current_count;
-            _waitable.notify(1);
+            // each waiter has its own count: the one woken alone may not be the satisfied one
+            _waitable.notify_all();
         }
 
         // wait for a fixed number of notification

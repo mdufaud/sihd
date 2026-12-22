@@ -1,3 +1,4 @@
+#include <array>
 #include <atomic>
 #include <thread>
 
@@ -6,6 +7,7 @@
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/Observable.hpp>
 #include <sihd/util/ObserverWaiter.hpp>
+#include <sihd/util/Waitable.hpp>
 
 namespace test
 {
@@ -125,6 +127,35 @@ TEST_F(TestObserverWaiter, test_observer_waiter_observe_new)
     EXPECT_EQ(waiter.notifications(), 1u);
     src1.notify();
     EXPECT_EQ(waiter.notifications(), 1u);
+}
+
+TEST_F(TestObserverWaiter, test_observer_waiter_one_notification_wakes_the_satisfied_thread)
+{
+    SimpleSource src;
+    ObserverWaiter<SimpleSource> waiter(&src);
+    Waitable waitable;
+    bool satisfied = false;
+    std::array<std::thread, 4> unsatisfied_threads;
+    for (std::thread & thread : unsatisfied_threads)
+        thread = std::thread([&] { waiter.wait_for_nb(std::chrono::seconds(5), 100); });
+    std::thread satisfied_thread([&] {
+        waiter.wait_for_nb(std::chrono::seconds(5), 1);
+        {
+            auto guard = waitable.guard();
+            satisfied = true;
+        }
+        waitable.notify_all();
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    src.notify();
+    const bool woken = waitable.wait_for(std::chrono::seconds(1), [&] { return satisfied; });
+
+    EXPECT_TRUE(woken);
+    waiter.clear();
+    satisfied_thread.join();
+    for (std::thread & thread : unsatisfied_threads)
+        thread.join();
 }
 
 } // namespace test

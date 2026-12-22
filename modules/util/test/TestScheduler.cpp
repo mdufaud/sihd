@@ -2,6 +2,7 @@
 
 #include <gtest/gtest.h>
 
+#include <sihd/util/Defer.hpp>
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/Scheduler.hpp>
 #include <sihd/util/Waitable.hpp>
@@ -17,6 +18,50 @@ namespace test
 SIHD_LOGGER;
 using namespace sihd::util;
 using namespace std::chrono;
+
+namespace
+{
+
+struct TaskDestruction
+{
+        Waitable waitable;
+        bool destroying = false;
+        bool task_added = false;
+        bool finished = false;
+        bool added_while_destroying = false;
+};
+
+class TaskAddingOnDestroy: public Task
+{
+    public:
+        explicit TaskAddingOnDestroy(TaskDestruction & destruction):
+            Task([] { return true; }),
+            _destruction(destruction)
+        {
+        }
+
+        ~TaskAddingOnDestroy() override
+        {
+            {
+                auto guard = _destruction.waitable.guard();
+                _destruction.destroying = true;
+            }
+            _destruction.waitable.notify_all();
+            const bool added = _destruction.waitable.wait_for(std::chrono::seconds(1),
+                                                              [this] { return _destruction.task_added; });
+            {
+                auto guard = _destruction.waitable.guard();
+                _destruction.added_while_destroying = added;
+                _destruction.finished = true;
+            }
+            _destruction.waitable.notify_all();
+        }
+
+    private:
+        TaskDestruction & _destruction;
+};
+
+} // namespace
 
 class TestScheduler: public ::testing::Test
 {
@@ -624,6 +669,108 @@ TEST_F(TestScheduler, test_sched_remove_task_racing_play)
     ASSERT_TRUE(sched.stop());
 
     EXPECT_GE(played.load() + removed, task_count);
+}
+
+TEST_F(TestScheduler, test_sched_played_task_is_deleted_without_the_task_lock)
+{
+    TaskDestruction destruction;
+    Scheduler scheduler("scheduler");
+
+    scheduler.add_task(new TaskAddingOnDestroy(destruction));
+    ASSERT_TRUE(scheduler.start());
+    ASSERT_TRUE(destruction.waitable.wait_for(std::chrono::seconds(5), [&] { return destruction.destroying; }));
+
+    scheduler.add_task(new Task([] { return true; }, {.run_in = std::chrono::hours(1)}));
+    {
+        auto guard = destruction.waitable.guard();
+        destruction.task_added = true;
+    }
+    destruction.waitable.notify_all();
+    ASSERT_TRUE(destruction.waitable.wait_for(std::chrono::seconds(5), [&] { return destruction.finished; }));
+
+    EXPECT_TRUE(destruction.added_while_destroying);
+    EXPECT_TRUE(scheduler.stop());
+}
+
+TEST_F(TestScheduler, test_sched_destroyed_right_after_start)
+{
+#if GTEST_HAS_DEATH_TEST
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+
+    EXPECT_EXIT(
+        {
+            bound_child_process();
+            for (int i = 0; i < 200; ++i)
+            {
+                Scheduler scheduler("scheduler");
+                scheduler.start();
+            }
+            std::_Exit(EXIT_SUCCESS);
+        },
+        testing::ExitedWithCode(EXIT_SUCCESS),
+        "");
+#else
+    GTEST_SKIP() << "no death test on this platform";
+#endif
+}
+
+TEST_F(TestScheduler, test_sched_stop_from_its_own_task)
+{
+#if GTEST_HAS_DEATH_TEST
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+
+    EXPECT_EXIT(
+        {
+            bound_child_process();
+            Waitable waitable;
+            bool stopped_from_task = false;
+            {
+                Scheduler scheduler("scheduler");
+                scheduler.add_task(new Task([&] {
+                    Defer signal([&] {
+                        auto guard = waitable.guard();
+                        stopped_from_task = true;
+                        waitable.notify_all();
+                    });
+                    scheduler.stop();
+                    return true;
+                }));
+                scheduler.start();
+
+                waitable.wait_for(std::chrono::seconds(5), [&] { return stopped_from_task; });
+                scheduler.stop();
+            }
+            std::_Exit(EXIT_SUCCESS);
+        },
+        testing::ExitedWithCode(EXIT_SUCCESS),
+        "");
+#else
+    GTEST_SKIP() << "no death test on this platform";
+#endif
+}
+
+TEST_F(TestScheduler, test_sched_restarts_after_a_stop_from_its_own_task)
+{
+    Waitable waitable;
+    int played = 0;
+    Scheduler scheduler("scheduler");
+    const auto stopping_task = [&] {
+        scheduler.stop();
+        auto guard = waitable.guard();
+        ++played;
+        waitable.notify_all();
+        return true;
+    };
+
+    scheduler.add_task(new Task(stopping_task));
+    ASSERT_TRUE(scheduler.start());
+    ASSERT_TRUE(waitable.wait_for(std::chrono::seconds(5), [&] { return played == 1; }));
+
+    scheduler.add_task(new Task(stopping_task));
+    ASSERT_TRUE(scheduler.start());
+    ASSERT_TRUE(waitable.wait_for(std::chrono::seconds(5), [&] { return played == 2; }));
+
+    EXPECT_TRUE(scheduler.stop());
 }
 
 } // namespace test

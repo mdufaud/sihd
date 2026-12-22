@@ -55,26 +55,22 @@ namespace
 {
 Logger g_py_logger("sihd::py");
 
-// notify may fire on a service thread: take the GIL, and hold the callable via shared_ptr (GIL-taking deleter)
-class PyServiceObserver: public IHandler<ServiceController *>
+// the collector holds the GIL while the running tasks of the scheduler may wait for it
+class PyScheduler: public Scheduler
 {
     public:
-        explicit PyServiceObserver(pybind11::function fun):
-            _fun(std::shared_ptr<pybind11::function>(new pybind11::function(std::move(fun)), [](pybind11::function *p) {
-                pybind11::gil_scoped_acquire acquire;
-                delete p;
-            }))
-        {
-        }
+        using Scheduler::Scheduler;
 
-        void handle(ServiceController *ctrl) override
+        ~PyScheduler()
         {
-            pybind11::gil_scoped_acquire acquire;
-            (*_fun)(pybind11::cast(ctrl, pybind11::return_value_policy::reference));
+            if (Py_IsInitialized() && PyGILState_Check())
+            {
+                pybind11::gil_scoped_release release;
+                if (_service_controller.current_state != ThreadedServiceController::StartFailure)
+                    this->stop();
+                this->join_worker();
+            }
         }
-
-    private:
-        std::shared_ptr<pybind11::function> _fun;
 };
 
 template <typename T>
@@ -165,10 +161,6 @@ Array<T> array_py_reversed(const Array<T> & self)
     std::copy(self.crbegin(), self.crend(), ret.begin());
     return ret;
 }
-
-std::mutex g_service_obs_mutex;
-// never destroyed: the end of the interpreter forbids releasing a python object
-auto & g_service_observers = *new std::multimap<ServiceController *, std::unique_ptr<PyServiceObserver>>;
 
 void __attribute__((constructor)) premain()
 {
@@ -346,10 +338,12 @@ void PyUtilApi::add_util_api(PyApi::PyModule & pymodule)
             pybind11::return_value_policy::reference_internal)
         .def(
             "add_child",
-            +[](Node *self, Named *child) { return self->add_child(child, false); })
+            +[](Node *self, Named *child) { return self->add_child(child, false); },
+            pybind11::keep_alive<1, 2>())
         .def(
             "add_child_name",
-            +[](Node *self, const std::string & name, Named *child) { return self->add_child(name, child, false); })
+            +[](Node *self, const std::string & name, Named *child) { return self->add_child(name, child, false); },
+            pybind11::keep_alive<1, 3>())
         .def("remove_child", static_cast<bool (Node::*)(const Named *)>(&Node::remove_child))
         .def("remove_child_name", static_cast<bool (Node::*)(const std::string &)>(&Node::remove_child))
         .def("is_link", &Node::is_link)
@@ -379,30 +373,8 @@ void PyUtilApi::add_util_api(PyApi::PyModule & pymodule)
     pybind11::class_<ServiceController>(m_util, "ServiceController")
         .def("state", &ServiceController::state)
         .def("state_str", [](const ServiceController & self) { return ServiceController::state_str(self.state()); })
-        .def("add_observer",
-             [](ServiceController & self, pybind11::function fun) {
-                 auto obs = std::make_unique<PyServiceObserver>(std::move(fun));
-                 PyServiceObserver *ptr = obs.get();
-                 {
-                     std::lock_guard lock(g_service_obs_mutex);
-                     g_service_observers.emplace(&self, std::move(obs));
-                 }
-                 pybind11::gil_scoped_release release;
-                 self.add_observer(ptr);
-             })
-        .def("remove_observers", [](ServiceController & self) {
-            std::vector<std::unique_ptr<PyServiceObserver>> removed;
-            {
-                std::lock_guard lock(g_service_obs_mutex);
-                auto range = g_service_observers.equal_range(&self);
-                for (auto it = range.first; it != range.second; ++it)
-                    removed.push_back(std::move(it->second));
-                g_service_observers.erase(&self);
-            }
-            pybind11::gil_scoped_release release;
-            for (const auto & obs : removed)
-                self.remove_observer(obs.get());
-        });
+        .def("add_observer", &PyUtilApi::PyObservers<ServiceController>::add)
+        .def("remove_observers", &PyUtilApi::PyObservers<ServiceController>::remove_all);
 
     pybind11::class_<AService>(m_util, "AService")
         .def("setup", &AService::setup, pybind11::call_guard<pybind11::gil_scoped_release>())
@@ -440,8 +412,10 @@ void PyUtilApi::add_util_api(PyApi::PyModule & pymodule)
         .value("sleep_then_spin", IdlePolicy::sleep_then_spin);
 
     pybind11::class_<Scheduler, Named, Configurable, SmartNodePtr<Scheduler>>(m_util, "Scheduler")
-        .def(pybind11::init<const std::string &, Node *>(), pybind11::keep_alive<1, 3>())
-        .def(pybind11::init<const std::string &>())
+        .def(pybind11::init(
+                 [](const std::string & name, Node *parent) -> Scheduler * { return new PyScheduler(name, parent); }),
+             pybind11::keep_alive<1, 3>())
+        .def(pybind11::init([](const std::string & name) -> Scheduler * { return new PyScheduler(name); }))
         .def("clock", &Scheduler::clock, pybind11::return_value_policy::reference_internal)
         .def("set_clock", &Scheduler::set_clock)
         .def("set_no_delay", &Scheduler::set_no_delay, pybind11::arg("active"))

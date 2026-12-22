@@ -55,4 +55,20 @@ TEST_F(TestPyUtilApi, test_pyutil_array)
     require_py_environment();
     EXPECT_NO_THROW(pybind11::eval_file(dir_switcher.old_cwd() + "/test/util/py/test_array.py"));
 }
+
+TEST_F(TestPyUtilApi, test_pyutil_add_child_keeps_the_child_alive)
+{
+#if GTEST_HAS_DEATH_TEST
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    DirectorySwitcher dir_switcher(lib_path());
+    require_py_environment();
+
+    EXPECT_EXIT(run_script_and_exit(dir_switcher.old_cwd() + "/test/util/py/test_node_child_lifetime.py"),
+                testing::ExitedWithCode(EXIT_SUCCESS),
+                "");
+#else
+    GTEST_SKIP() << "no death test on this platform";
+#endif
+}
+
 } // namespace test

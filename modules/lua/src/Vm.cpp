@@ -1,5 +1,6 @@
 #include <exception>
 #include <stdexcept>
+#include <vector>
 
 #include <fmt/format.h>
 
@@ -23,7 +24,24 @@ namespace
 std::mutex g_mutex;
 std::map<lua_State *, Vm *> g_map_vm;
 // state -> GIL lookup, kept in C++ so the lock is found without touching the lua_State
-std::map<lua_State *, LuaGil *> g_map_gil;
+std::map<lua_State *, std::shared_ptr<LuaGil>> g_map_gil;
+std::map<std::pair<lua_State *, const void *>, std::function<void(lua_State *)>> g_close_hooks;
+
+void run_close_hooks(lua_State *state)
+{
+    std::vector<std::function<void(lua_State *)>> hooks;
+    {
+        std::lock_guard lock(g_mutex);
+        std::erase_if(g_close_hooks, [state, &hooks](auto & pair) {
+            if (pair.first.first != state)
+                return false;
+            hooks.push_back(std::move(pair.second));
+            return true;
+        });
+    }
+    for (const auto & hook : hooks)
+        hook(state);
+}
 
 void register_vm(lua_State *state, Vm *vm)
 {
@@ -37,7 +55,7 @@ void unregister_vm(lua_State *state)
     g_map_vm.erase(state);
 }
 
-void register_gil(lua_State *state, LuaGil *gil)
+void register_gil(lua_State *state, const std::shared_ptr<LuaGil> & gil)
 {
     std::lock_guard lock(g_mutex);
     g_map_gil[state] = gil;
@@ -52,7 +70,7 @@ void unregister_gil(lua_State *state)
 void unregister_gil_universe(LuaGil *gil)
 {
     std::lock_guard lock(g_mutex);
-    std::erase_if(g_map_gil, [gil](const auto & pair) { return pair.second == gil; });
+    std::erase_if(g_map_gil, [gil](const auto & pair) { return pair.second.get() == gil; });
 }
 
 // luabridge throws on an unregistered class: its Stack must not be asked before the class exists
@@ -174,7 +192,6 @@ void Vm::close_state()
 {
     if (_state_ptr != nullptr)
     {
-        unregister_vm(_state_ptr);
         if (_coroutine_ref != LUA_NOREF && _coroutine_parent != nullptr)
         {
             {
@@ -185,9 +202,13 @@ void Vm::close_state()
         }
         if (_state_ownership)
         {
-            unregister_gil_universe(_gil);
+            // held until the universe is gone: threads calling into it wait, then find their callback detached
+            LuaGilGuard guard(_state_ptr);
+            run_close_hooks(_state_ptr);
             lua_close(_state_ptr);
+            unregister_gil_universe(_gil);
         }
+        unregister_vm(_state_ptr);
     }
     _coroutine_ref = LUA_NOREF;
     _coroutine_parent = nullptr;
@@ -202,9 +223,9 @@ bool Vm::new_state()
     _state_ptr = luaL_newstate();
     if (_state_ptr != nullptr)
     {
-        _gil_storage = std::make_unique<LuaGil>();
+        _gil_storage = std::make_shared<LuaGil>();
         _gil = _gil_storage.get();
-        register_gil(_state_ptr, _gil);
+        register_gil(_state_ptr, _gil_storage);
         register_vm(_state_ptr, this);
         _state_ownership = true;
         luaL_openlibs(_state_ptr);
@@ -219,7 +240,7 @@ lua_State *Vm::new_luathread()
     LuaGilGuard guard(_state_ptr);
     lua_State *thread_state = lua_newthread(_state_ptr);
     if (thread_state != nullptr && _gil != nullptr)
-        register_gil(thread_state, _gil);
+        register_gil(thread_state, shared_gil(_state_ptr));
     return thread_state;
 }
 
@@ -234,7 +255,7 @@ bool Vm::new_thread(Vm & vm)
     // anchor the coroutine in the registry, off the parent stack
     const int ref = luaL_ref(_state_ptr, LUA_REGISTRYINDEX);
     if (_gil != nullptr)
-        register_gil(thread_state, _gil);
+        register_gil(thread_state, shared_gil(_state_ptr));
     vm.set_state(thread_state);
     vm._coroutine_ref = ref;
     vm._coroutine_parent = _state_ptr;
@@ -302,7 +323,7 @@ Result<void> Vm::do_file(const std::string & path)
 Result<void> Vm::do_string(const std::string & str)
 {
     LuaGilGuard guard(_state_ptr);
-    const int load_status = luaL_loadstring(_state_ptr, str.c_str());
+    const int load_status = luaL_loadbuffer(_state_ptr, str.data(), str.size(), str.c_str());
     const ErrorCode load_code = load_status == LUA_ERRSYNTAX ? invalid_argument : out_of_memory;
     return do_chunk(_state_ptr, load_status, load_code);
 }
@@ -370,11 +391,30 @@ Vm *Vm::get_vm(lua_State *state)
 
 LuaGil *Vm::get_gil(lua_State *state)
 {
+    return shared_gil(state).get();
+}
+
+std::shared_ptr<LuaGil> Vm::shared_gil(lua_State *state)
+{
     std::lock_guard lock(g_mutex);
     auto it = g_map_gil.find(state);
     if (it != g_map_gil.end())
         return it->second;
     return nullptr;
+}
+
+lua_State *Vm::main_state(lua_State *state)
+{
+    lua_rawgeti(state, LUA_REGISTRYINDEX, LUA_RIDX_MAINTHREAD);
+    lua_State *main = lua_tothread(state, -1);
+    lua_pop(state, 1);
+    return main;
+}
+
+void Vm::at_close(lua_State *state, const void *key, std::function<void(lua_State *)> hook)
+{
+    std::lock_guard lock(g_mutex);
+    g_close_hooks.insert_or_assign({state, key}, std::move(hook));
 }
 
 } // namespace sihd::lua

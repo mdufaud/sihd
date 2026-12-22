@@ -40,7 +40,8 @@ template <traits::TriviallyCopyable T>
 bool read_into(const IArray & arr, size_t idx, T & val)
 {
     // the slice is clamped to the array end: a short read would leave part of val unset
-    if (arr.byte_index(idx) + sizeof(T) > arr.byte_size())
+    // and the byte offset of an index past the end may wrap around to another element
+    if (idx >= arr.size() || arr.byte_index(idx) + sizeof(T) > arr.byte_size())
         return false;
     return arr.copy_to_bytes(&val, Slice::from_size(arr.byte_index(idx), sizeof(T)));
 }
@@ -78,6 +79,9 @@ template <traits::TriviallyCopyable T>
 bool write(IArray & arr, size_t idx, T value)
 {
     static_assert(std::is_trivially_copyable_v<T>);
+    // the byte offset of a larger index wraps around to another element
+    if (idx >= arr.size())
+        return false;
     return arr.copy_from_bytes(&value, sizeof(T), Slice::from_size(arr.byte_index(idx), sizeof(T)));
 }
 

@@ -53,7 +53,7 @@ void LuaGil::acquire_restore(int depth)
     _depth = depth;
 }
 
-LuaGilGuard::LuaGilGuard(lua_State *state): _gil(Vm::get_gil(state))
+LuaGilGuard::LuaGilGuard(lua_State *state): _gil(Vm::shared_gil(state))
 {
     if (_gil != nullptr)
         _gil->lock();
@@ -65,8 +65,11 @@ LuaGilGuard::~LuaGilGuard()
         _gil->unlock();
 }
 
-LuaGilRelease::LuaGilRelease(lua_State *state): _gil(Vm::get_gil(state)), _depth(0)
+LuaGilRelease::LuaGilRelease(lua_State *state): _gil(Vm::shared_gil(state)), _depth(0)
 {
+    // a coroutine the script created is not registered: its universe is
+    if (_gil == nullptr && state != nullptr)
+        _gil = Vm::shared_gil(Vm::main_state(state));
     if (_gil != nullptr)
         _depth = _gil->release_save();
 }

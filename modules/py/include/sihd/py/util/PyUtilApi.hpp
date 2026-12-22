@@ -109,7 +109,9 @@ class PyUtilApi
 
                         void handle(T *owner) override
                         {
-                            _callback.run([owner](pybind11::function & function) {
+                            // a copy: the function may remove the observers, this handler included
+                            const PyCallback callback = _callback;
+                            callback.run([owner](pybind11::function & function) {
                                 function(pybind11::cast(owner, pybind11::return_value_policy::reference));
                             });
                         }

@@ -30,7 +30,9 @@ class Worker: protected IRunnable
         void set_runnable(IRunnable *runnable);
         virtual bool start_worker(std::string_view name);
         virtual bool start_sync_worker(std::string_view name);
+        // from the worker's own method it only requests the stop: the join is left to the next stop or start
         virtual bool stop_worker();
+        bool is_worker_thread() const;
         virtual bool is_worker_running() const { return _running; }
         virtual bool is_worker_started() const { return _started; }
 
@@ -50,6 +52,8 @@ class Worker: protected IRunnable
         bool _sync_start;
         Synchronizer _start_sync;
         std::thread _worker_thread;
+        std::atomic<std::thread::id> _thread_id;
+        std::atomic<bool> _join_pending;
 };
 
 } // namespace sihd::util

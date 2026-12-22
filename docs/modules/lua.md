@@ -23,6 +23,8 @@ The header `sihd/lua/config.hpp` is generated in the build directory and defines
 - `Vm::new_luathread()`, `Vm::new_thread(Vm &)`: create a coroutine state that shares the universe of the parent.
 - `Vm::dump_stack(max)`, `Vm::print_stack(max, FILE *)`: stack inspection for debugging.
 - `Vm::get_vm(lua_State *)`, `Vm::get_gil(lua_State *)`: recover the `Vm` or the lock of a state.
+- `Vm::main_state(lua_State *)`: the state owning the universe of a coroutine. `Vm::at_close(state, key, hook)`: run `hook` when the owning `Vm` closes that universe, under the lock, before `lua_close`.
+- Closing a `Vm` takes the lock and detaches the script observers first: a channel kept by C++ then notifies nothing.
 - `LuaGil`: per-universe lock, reentrant per thread. `LuaGilGuard` holds it for a region; `LuaGilRelease` releases it around a blocking C++ call. `Vm` methods take the guard themselves.
 
 ### Loading bindings
@@ -36,6 +38,9 @@ The header `sihd/lua/config.hpp` is generated in the build directory and defines
 ### Reachable from scripts (`sihd.<module>`)
 
 - `sihd.Error`: raised by a failing binding, caught with `pcall`; `code` compares to `sihd.ErrorCode.<name>` (the `sihd::util::ErrorCode` names), `message`, `retryable()`.
+- `add_child` and `add_child_name` keep the child alive as long as the parent handle. A `ChannelWaiter` keeps its channel alive. A second `set_observer` replaces the first, and an observer may remove itself.
+- `ChannelWaiter:observe(channel)` accepts a channel and `observing()` returns one.
+- `File:write(str, n)` drops the last `n` bytes and raises `invalid_argument` when `n` is past the string.
 - A node deleted by its parent (`reset()`, `remove_children`) leaves its script handle dangling: collecting the handle is safe, calling it is not. Drop the handles of a device before resetting its parent.
 - `util` (`LuaUtilApi`): `Node`, `Named`, `AService`, `ServiceController`, `IArray` and typed arrays (`ArrBool` to `ArrDouble`), `Splitter`, `Timestamp`, `Duration`, `Random`, `IClock`, `SystemClock`, `SteadyClock`, `Waitable`, `Scheduler` (`add_task`, `start`, `stop`), `Worker`, `StepWorker`; namespaces `time`, `thread`, `str`, `num`, `endian`, `log` (`info`, `error`, ... `console`, `stream`, `clear`).
 - `sys` (`LuaSysApi`): `Uuid`, `ProcessInfo`, `Color`, `Bitmap`, `FileMutex`, `Process`, `ProcFuture`, `File`, `LineReader`; namespaces `sihd.sys.fs`, `sihd.sys.os`, `sihd.sys.user` (`name` returns `nil` on failure), `sihd.sys.signal`, `sihd.sys.screenshot`.

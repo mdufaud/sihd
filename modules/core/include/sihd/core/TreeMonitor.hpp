@@ -71,7 +71,7 @@ struct TreeMonitorEvent
         std::optional<std::vector<ObserverTime>> observers;
 };
 
-// observed objects must outlive it, or be detached first with reset()
+// observed roots and services must outlive it, or be detached first with reset()
 class TreeMonitor: public sihd::util::IHandler<sihd::util::ServiceController *>,
                    public sihd::util::Observable<TreeMonitorEvent>
 {
@@ -80,7 +80,8 @@ class TreeMonitor: public sihd::util::IHandler<sihd::util::ServiceController *>,
 
         struct ChannelEntry: public sihd::util::IObserverWatcher<Channel>
         {
-                Channel *channel = nullptr;
+                // null once the channel is destroyed
+                std::atomic<Channel *> channel = nullptr;
                 TreeMonitor *monitor = nullptr;
                 std::shared_ptr<const std::string> path;
                 // set once the watcher slot is taken: a prune never drops an entry still being claimed
@@ -94,6 +95,7 @@ class TreeMonitor: public sihd::util::IHandler<sihd::util::ServiceController *>,
 
                 void before_notification(Channel *sender) override;
                 void after_notification(Channel *sender) override;
+                void on_observable_destroyed() override;
                 void before_observer(sihd::util::IHandler<Channel *> *obs, Channel *sender) override;
                 void after_observer(sihd::util::IHandler<Channel *> *obs, Channel *sender) override;
 

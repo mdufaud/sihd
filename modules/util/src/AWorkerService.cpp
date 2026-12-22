@@ -18,8 +18,22 @@ bool AWorkerService::run()
     return this->on_work_start();
 }
 
+void AWorkerService::join_worker()
+{
+    _worker.stop_worker();
+}
+
+bool AWorkerService::is_worker_thread() const
+{
+    return _worker.is_worker_thread();
+}
+
 bool AWorkerService::on_start()
 {
+    // a restart from the worker thread would revive the loop that is stopping
+    if (_worker.is_worker_thread())
+        return false;
+    _worker.stop_worker();
     this->stop_requested = false;
     return _worker.start_worker(this->thread_name());
 }

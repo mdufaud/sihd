@@ -1,5 +1,6 @@
 #include <array>
 #include <clock_helper.hpp>
+#include <limits>
 #include <thread>
 
 #include <gtest/gtest.h>
@@ -413,6 +414,17 @@ TEST_F(TestChannel, test_channel_build_capacity)
     EXPECT_EQ(channel->byte_size(), 512u);
 
     delete channel;
+}
+
+TEST_F(TestChannel, test_channel_index_past_the_address_space_is_refused)
+{
+    Channel channel("chan", "int", 4);
+    // its byte offset wraps around to the offset of element 1
+    const size_t wrapping_index = std::numeric_limits<size_t>::max() / sizeof(int) + 2;
+
+    EXPECT_FALSE(channel.write<int>(wrapping_index, 7));
+    EXPECT_EQ(channel.read<int>(1), 0);
+    EXPECT_THROW((void)channel.read<int>(wrapping_index), std::invalid_argument);
 }
 
 } // namespace test
