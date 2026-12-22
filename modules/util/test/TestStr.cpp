@@ -1462,7 +1462,13 @@ TEST_F(TestStr, test_str_escape_control)
                                   "2J"),
               "\\xc2\\x9b2J");
     EXPECT_EQ(str::escape_control("\xc2\xa9"), "\xc2\xa9");
-    EXPECT_EQ(str::escape_control("cut \xc2"), "cut \xc2");
+    EXPECT_EQ(str::escape_control("cut \xc2"), "cut \\xc2");
+    // a lone byte, an overlong '/', a surrogate, a code over U+10FFFF, then a valid emoji
+    EXPECT_EQ(str::escape_control("\xff"), "\\xff");
+    EXPECT_EQ(str::escape_control("\xe0\x80\xaf"), "\\xe0\\x80\\xaf");
+    EXPECT_EQ(str::escape_control("\xed\xa0\x80"), "\\xed\\xa0\\x80");
+    EXPECT_EQ(str::escape_control("\xf4\x90\x80\x80"), "\\xf4\\x90\\x80\\x80");
+    EXPECT_EQ(str::escape_control("\xf0\x9f\x98\x80"), "\xf0\x9f\x98\x80");
 }
 
 TEST_F(TestStr, test_str_from_hex)

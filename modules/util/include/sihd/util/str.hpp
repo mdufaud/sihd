@@ -132,7 +132,7 @@ std::string replace(std::string_view s, std::string_view from, std::string_view 
 std::string replace(std::string_view s, std::initializer_list<std::pair<std::string_view, std::string_view>> pairs);
 bool iequals(std::string_view s1, std::string_view s2);
 std::string escape_xml(std::string_view text);
-// each byte of a control character becomes \xNN: a text from outside forges no log line nor terminal sequence
+// control characters and invalid utf8 as \xNN: a remote text forges no log line nor terminal sequence
 std::string escape_control(std::string_view text);
 
 std::string to_hex(uint64_t n);

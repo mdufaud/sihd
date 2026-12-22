@@ -621,6 +621,37 @@ Result<std::vector<std::string>> regex_filter_impl(std::span<T> input, const std
     return output;
 }
 
+// bytes of the first character, 0 when it is not valid utf8
+size_t utf8_size(std::string_view text)
+{
+    const auto lead = static_cast<unsigned char>(text[0]);
+    size_t size = 0;
+    if (lead < 0x80)
+        size = 1;
+    else if (lead >= 0xc2 && lead <= 0xdf)
+        size = 2;
+    else if (lead >= 0xe0 && lead <= 0xef)
+        size = 3;
+    else if (lead >= 0xf0 && lead <= 0xf4)
+        size = 4;
+
+    if (size == 0 || text.size() < size)
+        return 0;
+    for (size_t i = 1; i < size; ++i)
+    {
+        if ((static_cast<unsigned char>(text[i]) & 0xc0) != 0x80)
+            return 0;
+    }
+    if (size < 3)
+        return size;
+
+    // overlong forms, surrogates and codes over U+10FFFF
+    const auto second = static_cast<unsigned char>(text[1]);
+    const bool refused = (lead == 0xe0 && second < 0xa0) || (lead == 0xed && second > 0x9f)
+                         || (lead == 0xf0 && second < 0x90) || (lead == 0xf4 && second > 0x8f);
+    return refused ? 0 : size;
+}
+
 } // namespace
 
 #if defined(__SIHD_WINDOWS__)
@@ -996,20 +1027,21 @@ std::string escape_control(std::string_view text)
 {
     std::string escaped;
     escaped.reserve(text.size());
-    for (size_t i = 0; i < text.size(); ++i)
+    while (!text.empty())
     {
-        const auto byte = static_cast<unsigned char>(text[i]);
-        const auto next = static_cast<unsigned char>(i + 1 < text.size() ? text[i + 1] : 0);
+        const size_t size = utf8_size(text);
+        const std::string_view character = text.substr(0, std::max<size_t>(size, 1));
+        const auto lead = static_cast<unsigned char>(character[0]);
         // U+0080 to U+009F are control characters too: 0xc2 then the code in utf8
-        if (byte == 0xc2 && next >= 0x80 && next <= 0x9f)
+        const bool is_c1 = size == 2 && lead == 0xc2 && static_cast<unsigned char>(character[1]) < 0xa0;
+        if (size == 0 || lead < 0x20 || lead == 0x7f || is_c1)
         {
-            fmt::format_to(std::back_inserter(escaped), "\\xc2\\x{:02x}", next);
-            ++i;
+            for (const char c : character)
+                fmt::format_to(std::back_inserter(escaped), "\\x{:02x}", static_cast<unsigned char>(c));
         }
-        else if (byte < 0x20 || byte == 0x7f)
-            fmt::format_to(std::back_inserter(escaped), "\\x{:02x}", byte);
         else
-            escaped.push_back(text[i]);
+            escaped += character;
+        text.remove_prefix(character.size());
     }
     return escaped;
 }
