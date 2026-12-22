@@ -60,7 +60,7 @@ SigWatcher::SigWatcher(std::initializer_list<int> signals, Callback callback): S
 
 SigWatcher::~SigWatcher()
 {
-    if (this->is_running())
+    if (this->is_running() || _worker.is_worker_started())
         this->stop();
 }
 
@@ -150,8 +150,11 @@ bool SigWatcher::call_previous_handler(int sig)
 
 bool SigWatcher::start()
 {
-    if (_running.load(std::memory_order_relaxed))
+    if (_running.load(std::memory_order_relaxed) || _notifying_thread.load() == std::this_thread::get_id())
         return false;
+    // a stop requested from the callback is completed first
+    if (_worker.is_worker_started())
+        this->stop();
 
     _running.store(true, std::memory_order_relaxed);
 
@@ -198,6 +201,9 @@ bool SigWatcher::stop()
 #if defined(SIHD_HAS_SIGNALFD)
     _poll.request_stop();
 #endif
+    // the worker cannot join itself
+    if (_notifying_thread.load() == std::this_thread::get_id())
+        return true;
     bool ret = _worker.stop_worker();
 
 #if defined(SIHD_HAS_SIGNALFD)
@@ -219,6 +225,7 @@ void SigWatcher::_notify_signals()
 {
     if (!_signals_to_handle.empty())
     {
+        _notifying_thread.store(std::this_thread::get_id());
         if (_callback)
         {
             for (int sig : _signals_to_handle)
@@ -226,6 +233,7 @@ void SigWatcher::_notify_signals()
         }
         this->notify_observers(this);
         _signals_to_handle.clear();
+        _notifying_thread.store(std::thread::id());
     }
 }
 
@@ -239,7 +247,8 @@ void SigWatcher::_run_signalfd_loop()
 
     while (_running.load(std::memory_order_relaxed))
     {
-        int ret = _poll.poll();
+        const Duration interval = _polling_interval_ns.load(std::memory_order_relaxed);
+        int ret = _poll.poll(std::max(1, interval.milliseconds_int()));
 
         if (ret < 0)
         {
@@ -250,9 +259,6 @@ void SigWatcher::_run_signalfd_loop()
             }
             continue;
         }
-
-        if (ret == 0 || _poll.polling_timeout())
-            continue;
 
         for (const auto & event : _poll.events())
         {
@@ -269,25 +275,15 @@ void SigWatcher::_run_signalfd_loop()
                     break;
                 }
 
-                {
-                    std::lock_guard lock(_mutex);
-                    const int sig = static_cast<int>(siginfo.ssi_signo);
-
-                    auto it_sigcontroller = container::find_if(_sig_controllers, [sig](const auto & sig_controller) {
-                        return sig_controller.sig_handler.sig() == sig;
-                    });
-
-                    if (it_sigcontroller != _sig_controllers.end())
-                    {
-                        // signalfd blocks the signals, the handler never fires: add straight to signals_to_handle
-                        it_sigcontroller->last_received++;
-                        _signals_to_handle.emplace_back(sig);
-                    }
-                }
-
-                this->_notify_signals();
+                std::lock_guard lock(_mutex);
+                const int sig = static_cast<int>(siginfo.ssi_signo);
+                if (container::contains(_signals, sig))
+                    _signals_to_handle.emplace_back(sig);
             }
         }
+
+        this->_collect_handled_signals();
+        this->_notify_signals();
     }
 
     _poll.clear_fd(_signalfd);
@@ -311,32 +307,43 @@ void SigWatcher::_run_sigwait_loop()
 
         if (sig < 0)
         {
-            if (errno == EAGAIN || errno == EINTR)
-                continue;
-            SIHD_LOG(error, "SigWatcher: sigtimedwait failed: {}", os::last_error_str());
-            break;
-        }
-
-        {
-            std::lock_guard lock(_mutex);
-
-            auto it_sigcontroller = container::find_if(_sig_controllers, [sig](const auto & sig_controller) {
-                return sig_controller.sig_handler.sig() == sig;
-            });
-
-            if (it_sigcontroller != _sig_controllers.end())
+            if (errno != EAGAIN && errno != EINTR)
             {
-                // signals are blocked and consumed via sigtimedwait, the async handler never fires
-                it_sigcontroller->last_received++;
-                _signals_to_handle.emplace_back(sig);
+                SIHD_LOG(error, "SigWatcher: sigtimedwait failed: {}", os::last_error_str());
+                break;
             }
         }
+        else
+        {
+            std::lock_guard lock(_mutex);
+            if (container::contains(_signals, sig))
+                _signals_to_handle.emplace_back(sig);
+        }
 
+        this->_collect_handled_signals();
         this->_notify_signals();
     }
 }
 
 #endif
+
+// a thread not blocking the signal takes it through the handler, which only counts it
+void SigWatcher::_collect_handled_signals()
+{
+    std::lock_guard lock(_mutex);
+    for (auto & sig_controller : _sig_controllers)
+    {
+        const int sig = sig_controller.sig_handler.sig();
+        const auto status = signal::status(sig);
+        if (!status.has_value())
+            continue;
+        const size_t current_received = status->received.load(std::memory_order_relaxed);
+        // lower after signal::reset_received
+        if (current_received > sig_controller.last_received)
+            _signals_to_handle.emplace_back(sig);
+        sig_controller.last_received = current_received;
+    }
+}
 
 void SigWatcher::_run_polling_loop()
 {
@@ -344,27 +351,7 @@ void SigWatcher::_run_polling_loop()
 
     while (_running.load(std::memory_order_relaxed))
     {
-        {
-            std::lock_guard lock(_mutex);
-            for (int sig : _signals)
-            {
-                auto it_sigcontroller = container::find_if(_sig_controllers, [sig](const auto & sig_controller) {
-                    return sig_controller.sig_handler.sig() == sig;
-                });
-
-                const auto status = signal::status(sig);
-                if (status.has_value())
-                {
-                    const size_t current_received = status->received.load(std::memory_order_relaxed);
-                    if (current_received != it_sigcontroller->last_received)
-                    {
-                        it_sigcontroller->last_received = current_received;
-                        _signals_to_handle.emplace_back(sig);
-                    }
-                }
-            }
-        }
-
+        this->_collect_handled_signals();
         this->_notify_signals();
 
         std::this_thread::sleep_for(std::chrono::nanoseconds(_polling_interval_ns.load(std::memory_order_relaxed)));

@@ -2,6 +2,12 @@
 
 #if defined(__SIHD_LINUX__)
 
+# include <algorithm>
+# include <optional>
+
+# include <fmt/format.h>
+
+# include "../internal/desktop_bus.hpp"
 # include "Impl.hpp"
 
 namespace sihd::sys::linux_::dbus
@@ -27,6 +33,49 @@ Result<void> apply_match(::DBusConnection *connection, ZStringView rule, MatchFu
     if (dbus_error_is_set(&dbus_error))
         return std::unexpected(dbus_error_take(dbus_error));
     return {};
+}
+
+std::optional<std::string> sender_of(std::string_view rule)
+{
+    constexpr std::string_view key = "sender=";
+    for (size_t pos = rule.find(key); pos != std::string_view::npos; pos = rule.find(key, pos + 1))
+    {
+        const size_t before = rule.find_last_not_of(' ', pos == 0 ? 0 : pos - 1);
+        if (pos != 0 && before != std::string_view::npos && rule[before] != ',')
+            continue;
+        std::string_view value = rule.substr(pos + key.size());
+        if (value.starts_with('\''))
+            value.remove_prefix(1);
+        return std::string(value.substr(0, value.find_first_of("',")));
+    }
+    return std::nullopt;
+}
+
+// a unique name and the bus driver own themselves
+bool is_well_known(std::string_view name)
+{
+    return !name.starts_with(':') && name != bus_driver.view();
+}
+
+std::string owner_change_rule(std::string_view name)
+{
+    return fmt::format("{},arg0='{}'",
+                       signal_rule(bus_driver.view(), "/org/freedesktop/DBus", bus_driver.view(), "NameOwnerChanged"),
+                       name);
+}
+
+Result<std::string> owner_of(Connection & connection, const std::string & name)
+{
+    Message request;
+    auto built = request.method_call(bus_driver, "/org/freedesktop/DBus", bus_driver, "GetNameOwner");
+    SIHD_UNEXPECTED_RETURN(built);
+    auto added = request.add(name);
+    SIHD_UNEXPECTED_RETURN(added);
+    auto reply = request.call(connection, internal::dbus_call_timeout);
+    if (!reply.has_value() && has_error_name(reply.error(), "org.freedesktop.DBus.Error.NameHasNoOwner"))
+        return std::string();
+    SIHD_UNEXPECTED_RETURN(reply);
+    return Iter(*reply).get<std::string>();
 }
 
 # endif
@@ -218,18 +267,91 @@ Result<bool> Connection::name_has_owner(ZStringView name)
     return owned != 0;
 }
 
+bool Connection::Impl::accepts(::DBusMessage *message)
+{
+    if (dbus_message_get_type(message) != DBUS_MESSAGE_TYPE_SIGNAL)
+        return true;
+    const std::string sender = string_or_empty(dbus_message_get_sender(message));
+    bool from_anyone = rules.empty();
+    bool from_rule_sender = false;
+    bool wants_driver = false;
+    for (const std::string & rule : rules)
+    {
+        const std::optional<std::string> expected = sender_of(rule);
+        if (!expected.has_value())
+        {
+            from_anyone = true;
+            continue;
+        }
+        wants_driver = wants_driver || *expected == bus_driver.view();
+        const auto owner = owners.find(*expected);
+        from_rule_sender = from_rule_sender || sender == (owner != owners.end() ? owner->second : *expected);
+    }
+
+    if (sender != bus_driver.view())
+        return from_anyone || from_rule_sender;
+    const char *name = nullptr;
+    const char *old_owner = nullptr;
+    const char *new_owner = nullptr;
+    if (!dbus_message_is_signal(message, bus_driver.c_str(), "NameOwnerChanged")
+        || !dbus_message_get_args(message,
+                                  nullptr,
+                                  DBUS_TYPE_STRING,
+                                  &name,
+                                  DBUS_TYPE_STRING,
+                                  &old_owner,
+                                  DBUS_TYPE_STRING,
+                                  &new_owner,
+                                  DBUS_TYPE_INVALID))
+        return true;
+    const auto followed = owners.find(name);
+    if (followed == owners.end())
+        return true;
+    followed->second = new_owner;
+    // followed for the sender check only, unless a rule asks the bus driver
+    return from_anyone || wants_driver;
+}
+
 Result<void> Connection::add_match(ZStringView rule)
 {
     if (_impl == nullptr)
         return std::unexpected(connection_not_open());
-    return apply_match(_impl->connection, rule, dbus_bus_add_match);
+    auto matched = apply_match(_impl->connection, rule, dbus_bus_add_match);
+    SIHD_UNEXPECTED_RETURN(matched);
+
+    const std::optional<std::string> sender = sender_of(rule);
+    if (sender.has_value() && is_well_known(*sender) && !_impl->owners.contains(*sender))
+    {
+        // followed before asking: no change of owner falls between both
+        auto followed = apply_match(_impl->connection, owner_change_rule(*sender), dbus_bus_add_match);
+        auto owner = followed.and_then([this, &sender] { return owner_of(*this, *sender); });
+        if (!owner.has_value())
+            (void)apply_match(_impl->connection, rule, dbus_bus_remove_match);
+        SIHD_UNEXPECTED_RETURN(owner);
+        _impl->owners.emplace(*sender, std::move(*owner));
+    }
+    _impl->rules.emplace_back(rule.view());
+    return {};
 }
 
 Result<void> Connection::remove_match(ZStringView rule)
 {
     if (_impl == nullptr)
         return std::unexpected(connection_not_open());
-    return apply_match(_impl->connection, rule, dbus_bus_remove_match);
+    auto removed = apply_match(_impl->connection, rule, dbus_bus_remove_match);
+    SIHD_UNEXPECTED_RETURN(removed);
+
+    const auto it = std::ranges::find(_impl->rules, rule.view());
+    if (it == _impl->rules.end())
+        return {};
+    _impl->rules.erase(it);
+    const std::optional<std::string> sender = sender_of(rule);
+    if (!sender.has_value()
+        || std::ranges::any_of(_impl->rules,
+                               [&sender](const std::string & other) { return sender_of(other) == sender; })
+        || _impl->owners.erase(*sender) == 0)
+        return {};
+    return apply_match(_impl->connection, owner_change_rule(*sender), dbus_bus_remove_match);
 }
 
 Result<void> Connection::interrupt()

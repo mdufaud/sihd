@@ -132,6 +132,41 @@ class PrivateDBusClient
         int _stdin_write = -1;
 };
 
+inline bool forge_signal(const std::string & address, const std::vector<std::string> & signal)
+{
+    using namespace sihd::sys::linux_::dbus;
+
+    Connection attacker;
+    Message list;
+    if (!attacker.open(address)
+        || !list.method_call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "ListNames"))
+        return false;
+    auto reply = list.call(attacker, sihd::util::Duration(sihd::util::time::sec(5)));
+    if (!reply)
+        return false;
+    auto names = Iter(*reply).get_array<std::string>();
+    if (!names)
+        return false;
+
+    for (const std::string & name : *names)
+    {
+        if (!name.starts_with(':'))
+            continue;
+        std::vector<std::string> args {"busctl", "--address=" + address, "--destination=" + name, "emit", "--"};
+        args.insert(args.end(), signal.begin(), signal.end());
+        sihd::sys::Process busctl;
+        busctl.add_argv(args);
+        if (!busctl.execute() || !busctl.wait_exit().value_or(false) || busctl.return_code() != 0)
+            return false;
+    }
+    return true;
+}
+
+inline bool can_forge_signal()
+{
+    return sihd::sys::os::exists_in_path("busctl");
+}
+
 // the read end sees EOF once every copy of the write end closed, wherever the bus sent them
 inline bool closed_within(int read_end, int milliseconds)
 {

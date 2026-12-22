@@ -11,16 +11,23 @@ using namespace sihd::util;
 
 # define SIHD_IMPERSONATION_SETRES
 
+# include <grp.h>
 # include <sys/syscall.h>
 # include <unistd.h>
 
-// libc setresuid/setresgid broadcast process-wide (glibc setxid, musl __synccall): raw syscall stays per-thread
+# include <cerrno>
+# include <span>
+# include <vector>
+
+// libc setresuid/setresgid/setgroups are process-wide (glibc setxid, musl __synccall): raw syscalls stay per-thread
 # if defined(SYS_setresuid32)
 #  define SIHD_SYS_SETRESUID SYS_setresuid32
 #  define SIHD_SYS_SETRESGID SYS_setresgid32
+#  define SIHD_SYS_SETGROUPS SYS_setgroups32
 # else
 #  define SIHD_SYS_SETRESUID SYS_setresuid
 #  define SIHD_SYS_SETRESGID SYS_setresgid
+#  define SIHD_SYS_SETGROUPS SYS_setgroups
 # endif
 
 #endif
@@ -49,12 +56,36 @@ bool set_thread_egid(gid_t gid)
     return syscall(SIHD_SYS_SETRESGID, keep_gid, gid, keep_gid) == 0;
 }
 
+bool set_thread_groups(std::span<const gid_t> groups)
+{
+    return syscall(SIHD_SYS_SETGROUPS, groups.size(), groups.data()) == 0;
+}
+
+Result<std::vector<gid_t>> thread_groups()
+{
+    const int total = getgroups(0, nullptr);
+    std::vector<gid_t> groups(total > 0 ? total : 0);
+    if (total < 0 || getgroups(total, groups.data()) != total)
+        return std::unexpected(Error::from_errno("could not read the supplementary groups"));
+    return groups;
+}
+
+bool holds_uid(uid_t uid)
+{
+    uid_t real = 0;
+    uid_t effective = 0;
+    uid_t saved = 0;
+    return getresuid(&real, &effective, &saved) == 0 && (uid == real || uid == effective || uid == saved);
+}
+
 } // namespace
 
 struct Impersonation::Impl
 {
         uid_t previous_uid = 0;
         gid_t previous_gid = 0;
+        std::vector<gid_t> previous_groups;
+        bool groups_changed = false;
         bool active = false;
 };
 
@@ -77,30 +108,32 @@ Result<void> Impersonation::impersonate_as(const user::UserId & user_id, const u
     if (!user_id.valid() || !group_id.valid())
         return std::unexpected(Error(invalid_argument, "invalid user or group id"));
 
-    const uid_t previous_uid = geteuid();
-    const gid_t previous_gid = getegid();
+    auto previous_groups = thread_groups();
+    SIHD_UNEXPECTED_RETURN(previous_groups);
+    const uid_t uid = user_id.native();
+    const gid_t gid = group_id.native();
+    _impl->previous_uid = geteuid();
+    _impl->previous_gid = getegid();
+    _impl->previous_groups = std::move(*previous_groups);
 
-    // group first: dropping the effective uid may remove the right to change the group
-    if (!set_thread_egid(group_id.native()))
-        return std::unexpected(Error::from_errno("could not set group {}", group_id.native()));
-    if (!set_thread_euid(user_id.native()))
-    {
-        auto error = Error::from_errno("could not set user {}", user_id.native());
-        if (!set_thread_egid(previous_gid))
-        {
-            _impl->previous_uid = previous_uid;
-            _impl->previous_gid = previous_gid;
-            _impl->active = true;
-            Result<void> restore = std::unexpected(Error::from_errno("could not restore group {}", previous_gid));
-            SIHD_UNEXPECTED_RETURN_CTX(restore, "could not set user {}", user_id.native());
-        }
-        return std::unexpected(std::move(error));
-    }
-
-    _impl->previous_uid = previous_uid;
-    _impl->previous_gid = previous_gid;
+    // groups first: dropping the effective uid removes the right to change them
+    _impl->groups_changed = set_thread_groups({&gid, 1});
+    // without the right to change them, only an identity already held is reachable
+    if (!_impl->groups_changed && (errno != EPERM || !holds_uid(uid)))
+        return std::unexpected(Error::from_errno("could not set the groups to {}", gid));
     _impl->active = true;
-    return {};
+
+    Result<void> switched;
+    if (!set_thread_egid(gid))
+        switched = std::unexpected(Error::from_errno("could not set group {}", gid));
+    else if (!set_thread_euid(uid))
+        switched = std::unexpected(Error::from_errno("could not set user {}", uid));
+    if (switched.has_value())
+        return {};
+
+    auto restored = this->revert();
+    SIHD_UNEXPECTED_RETURN_CTX(restored, "{}", switched.error().message);
+    return switched;
 }
 
 Result<void> Impersonation::revert()
@@ -108,11 +141,13 @@ Result<void> Impersonation::revert()
     if (!_impl->active)
         return std::unexpected(Error(not_initialized, "not impersonating"));
 
-    // uid first: the saved uid is what grants the right to restore the group
+    // uid first: the saved uid is what grants the right to restore the groups
     if (!set_thread_euid(_impl->previous_uid))
         return std::unexpected(Error::from_errno("could not restore user {}", _impl->previous_uid));
     if (!set_thread_egid(_impl->previous_gid))
         return std::unexpected(Error::from_errno("could not restore group {}", _impl->previous_gid));
+    if (_impl->groups_changed && !set_thread_groups(_impl->previous_groups))
+        return std::unexpected(Error::from_errno("could not restore the supplementary groups"));
     _impl->active = false;
     return {};
 }

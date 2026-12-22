@@ -22,7 +22,8 @@ BasicId<Tag> BasicId<Tag>::from_native(uint32_t id)
 {
     BasicId ret;
     ret._id = id;
-    ret._valid = true;
+    // the syscalls read -1 as "leave unchanged": no account has it
+    ret._valid = id != static_cast<uint32_t>(-1);
     return ret;
 }
 
@@ -44,7 +45,7 @@ std::optional<BasicId<Tag>> BasicId<Tag>::from_string(std::string_view str)
     uint32_t id = 0;
     const char *end = str.data() + str.size();
     const auto [ptr, err] = std::from_chars(str.data(), end, id);
-    if (err != std::errc {} || ptr != end)
+    if (err != std::errc {} || ptr != end || !BasicId::from_native(id).valid())
         return std::nullopt;
     return BasicId::from_native(id);
 }

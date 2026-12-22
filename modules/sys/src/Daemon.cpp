@@ -8,6 +8,11 @@
 #include <sihd/util/NamedFactory.hpp>
 #include <sihd/util/str.hpp>
 
+#if !defined(__SIHD_WINDOWS__)
+# include <fcntl.h>
+# include <unistd.h>
+#endif
+
 namespace sihd::sys
 {
 
@@ -140,20 +145,24 @@ bool Daemon::_handle_signals()
                              .on_termination = false,
                              .on_dump = true,
                              .log_signal = true,
-                             .exit_with_sig_number = false});
+                             // a crash must not look like a clean exit to a supervisor
+                             .exit_with_sig_number = true});
     _signals_handled = true;
     return ret;
 }
 
 void Daemon::_remove_pid_file()
 {
-    File & file = _pid_file_mutex.file();
-    if (file.is_open())
-    {
-        std::string path = file.path();
-        (void)file.close();
-        SIHD_UNEXPECTED_LOG(fs::remove_file(path));
-    }
+    // without the lock the pid file belongs to the daemon that holds it
+    if (!_lock.owns_lock())
+        return;
+    // windows cannot remove an open file, posix removes it while the lock still guards it
+    if constexpr (!build::is_windows)
+        SIHD_UNEXPECTED_LOG(fs::remove_file(_pid_file_path));
+    _lock.unlock();
+    (void)_pid_file_mutex.file().close();
+    if constexpr (build::is_windows)
+        SIHD_UNEXPECTED_LOG(fs::remove_file(_pid_file_path));
 }
 
 bool Daemon::_lock_pid_file()
@@ -161,7 +170,23 @@ bool Daemon::_lock_pid_file()
     if (_lock.owns_lock())
         return true;
 
+#if !defined(__SIHD_WINDOWS__)
+    // fopen follows links: root would truncate and give away the target
+    const int fd = ::open(_pid_file_path.c_str(), O_RDWR | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0666);
+    if (fd < 0)
+    {
+        SIHD_LOG(error, "Daemon: cannot open pid file '{}': {}", _pid_file_path, os::last_error_str());
+        return false;
+    }
+    FileMutex tmp(File(fd, "a+"));
+    if (!tmp.file().is_open())
+    {
+        ::close(fd);
+        return false;
+    }
+#else
     FileMutex tmp(_pid_file_path, true);
+#endif
     _pid_file_mutex = std::move(tmp);
 
     _lock = std::unique_lock(_pid_file_mutex, std::defer_lock);
@@ -180,8 +205,16 @@ bool Daemon::_write_pid_file()
     if (file.is_open() == false)
         return false;
     // opened in append mode so a file locked by another daemon is never emptied: drop a stale pid once the lock is ours
-    if (SIHD_UNEXPECTED_LOG(fs::truncate(file.path(), 0)))
+#if !defined(__SIHD_WINDOWS__)
+    if (::ftruncate(file.fd(), 0) != 0)
+    {
+        SIHD_LOG(error, "Daemon: cannot empty pid file: {}", os::last_error_str());
         return false;
+    }
+#else
+    if (SIHD_UNEXPECTED_LOG(fs::truncate(_pid_file_path, 0)))
+        return false;
+#endif
 
     std::string towrite = str::to_dec(os::pid()) + "\n";
     auto wrote = file.write(towrite);

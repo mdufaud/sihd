@@ -162,6 +162,12 @@ bool read_selection_property(ClipboardSession & session, ArrByte & out)
             }
             // Xlib hands format-32 properties back as long arrays.
             const size_t item_size = format == 32 ? sizeof(long) : static_cast<size_t>(format) / 8;
+            if (static_cast<size_t>(nitems) * item_size > internal::max_clipboard_bytes - out.size())
+            {
+                SIHD_LOG(error, "x11: clipboard data over {} bytes", internal::max_clipboard_bytes);
+                XFree(data);
+                return false;
+            }
             out.push_back(reinterpret_cast<const int8_t *>(data), static_cast<size_t>(nitems) * item_size);
             XFree(data);
         }
@@ -418,11 +424,14 @@ std::vector<RawContent> get_wanted(const std::vector<std::string_view> & wanted_
     const auto fetch_list = internal::mimes_to_fetch(*targets, wanted_mimes);
 
     std::vector<RawContent> contents;
+    size_t total = 0;
     for (const auto & [offered_mime, label] : fetch_list)
     {
         ArrByte out;
-        if (!convert_selection(session, target_atom(display, offered_mime), out, deadline) || out.empty())
+        if (!convert_selection(session, target_atom(display, offered_mime), out, deadline) || out.empty()
+            || out.size() > internal::max_clipboard_bytes - total)
             continue;
+        total += out.size();
         contents.push_back(RawContent {label, std::move(out)});
     }
     return contents;

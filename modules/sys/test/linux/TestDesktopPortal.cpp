@@ -143,6 +143,22 @@ TEST_F(TestDesktopPortal, test_open_uri)
     EXPECT_EQ(client.finish(), 0);
 }
 
+TEST_F(TestDesktopPortal, test_forged_response_is_ignored)
+{
+    if (!can_forge_signal())
+        GTEST_SKIP() << "no busctl";
+    PrivateDBusClient client;
+    ASSERT_TRUE(client.start(_bus.address(), {"desktop", "action=open_uri", "target=https://example.org/"}));
+    auto call = receive_member(_server, "OpenURI");
+    ASSERT_TRUE(call.has_value());
+
+    ASSERT_TRUE(forge_signal(_bus.address(),
+                             {portal_handle, "org.freedesktop.portal.Request", "Response", "ua{sv}", "2", "0"}));
+    this->answer_handle_then_response(*call, 0);
+
+    EXPECT_EQ(client.next_line(), "ok");
+}
+
 TEST_F(TestDesktopPortal, test_open_file_sends_an_fd)
 {
     this->check_opened_by_fd("open_file", "OpenFile");

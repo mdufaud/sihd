@@ -132,9 +132,12 @@ void crash_handler(int sig, siginfo_t *info, void *ctx)
     write_report(stderr_fd, sig, info, ctx);
     if (g_dump_path.empty() == false)
     {
-        const int dump_fd = open(g_dump_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        // private, and never written through a planted link
+        const int dump_fd = open(g_dump_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
         if (dump_fd >= 0)
         {
+            // the mode of open() only applies to a new file
+            (void)fchmod(dump_fd, 0600);
             write_report(dump_fd, sig, info, ctx);
             close(dump_fd);
         }

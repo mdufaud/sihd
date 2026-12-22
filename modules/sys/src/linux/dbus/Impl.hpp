@@ -4,10 +4,12 @@
 #include <cstdint>
 #include <expected>
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include <sihd/sys/linux/dbus.hpp>
 #include <sihd/util/build.hpp>
@@ -54,8 +56,14 @@ struct Connection::Impl
         // a flush in another thread can queue what it reads from the socket: receive() must look at the queue again
         EventFd queued;
         Poll poll {3};
+        std::vector<std::string> rules;
+        // unique name owning each well-known sender of the rules, empty while it has none
+        std::map<std::string, std::string> owners;
 
         ~Impl();
+
+        // a signal sent straight to us skips the match rules: its sender is checked against theirs
+        bool accepts(::DBusMessage *message);
 
         sihd::util::Result<void> adopt(::DBusConnection *opened, ::DBusError & dbus_error);
 };

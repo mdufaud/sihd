@@ -11,6 +11,10 @@
 
 #include <sihd/util/build.hpp>
 
+#if defined(__SIHD_LINUX__) && !defined(__SIHD_EMSCRIPTEN__)
+# include <grp.h>
+#endif
+
 #if defined(__SIHD_WINDOWS__)
 # include <windows.h>
 #endif
@@ -18,6 +22,7 @@
 #include <sihd/sys/CrashHandler.hpp>
 #include <sihd/sys/Daemon.hpp>
 #include <sihd/sys/DesktopNotifier.hpp>
+#include <sihd/sys/Impersonation.hpp>
 #include <sihd/sys/MessageQueue.hpp>
 #include <sihd/sys/PowerInhibitor.hpp>
 #include <sihd/sys/SecretStore.hpp>
@@ -140,6 +145,37 @@ int do_mq_receive(const char *name, const char *expected)
 
     return ret;
 }
+
+#if defined(__SIHD_LINUX__) && !defined(__SIHD_EMSCRIPTEN__)
+std::string supplementary_groups()
+{
+    std::array<gid_t, 64> groups {};
+    const int count = getgroups(static_cast<int>(groups.size()), groups.data());
+    std::string joined;
+    for (int i = 0; i < count; ++i)
+        joined += (i == 0 ? "" : ",") + std::to_string(groups[i]);
+    return joined;
+}
+
+int do_impersonate_groups()
+{
+    const std::array<gid_t, 2> caller_groups {1, 2};
+    if (setgroups(caller_groups.size(), caller_groups.data()) != 0)
+        return 1;
+    sihd::sys::Impersonation impersonation;
+    if (!impersonation.impersonate_as(sihd::sys::user::UserId::from_native(65534),
+                                      sihd::sys::user::GroupId::from_native(65534)))
+    {
+        printf("impersonation refused\n");
+        return 1;
+    }
+    printf("during=%s\n", supplementary_groups().c_str());
+    if (!impersonation.revert())
+        return 1;
+    printf("after=%s\n", supplementary_groups().c_str());
+    return 0;
+}
+#endif
 
 int do_daemonize(const char *pid_file, const char *working_dir, const char *seconds)
 {
@@ -480,6 +516,10 @@ int main(int argc, char **argv)
         return do_connectivity();
     if (argc >= 2 && strcmp(argv[1], "secret") == 0)
         return do_secret(argc - 2, argv + 2);
+#if defined(__SIHD_LINUX__) && !defined(__SIHD_EMSCRIPTEN__)
+    if (argc >= 2 && strcmp(argv[1], "impersonate-groups") == 0)
+        return do_impersonate_groups();
+#endif
     if (argc >= 5 && strcmp(argv[1], "daemonize") == 0)
         return do_daemonize(argv[2], argv[3], argv[4]);
     return 255;

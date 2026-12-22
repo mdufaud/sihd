@@ -3,10 +3,14 @@
 #include <gtest/gtest.h>
 
 #include <sihd/sys/Impersonation.hpp>
+#include <sihd/sys/Process.hpp>
+#include <sihd/sys/os.hpp>
 #include <sihd/sys/user.hpp>
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/Waitable.hpp>
 #include <sihd/util/build.hpp>
+
+#include "test_helper.hpp"
 
 namespace test
 {
@@ -234,6 +238,29 @@ TEST_F(TestImpersonation, test_impersonation_destructor_reverts)
             EXPECT_TRUE(impersonation.impersonating());
         }
         EXPECT_EQ(user::effective_user(), before);
+    }
+}
+
+TEST_F(TestImpersonation, test_impersonation_drops_the_caller_supplementary_groups)
+{
+    if constexpr (!Impersonation::supports_privileged)
+    {
+        GTEST_SKIP() << "privileged impersonation not supported on this platform";
+    }
+    else
+    {
+        if (!os::exists_in_path("unshare"))
+            GTEST_SKIP() << "no unshare";
+        std::string output;
+        Process proc({"unshare", "--map-auto", "--map-root-user", "--", helper_path(), "impersonate-groups"});
+        proc.stdout_to(output).stderr_close();
+        ASSERT_TRUE(proc.execute().has_value());
+        ASSERT_TRUE(proc.wait_exit().value_or(false));
+        proc.terminate();
+        if (output.empty())
+            GTEST_SKIP() << "cannot map a uid range: needs newuidmap and /etc/subuid";
+
+        EXPECT_EQ(output, "during=65534\nafter=1,2\n");
     }
 }
 

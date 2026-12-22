@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cerrno>
+#include <csignal>
 #include <cstring>
 #include <map>
 #include <optional>
@@ -18,6 +19,7 @@
 
 #include <sihd/sys/Bitmap.hpp>
 #include <sihd/sys/Poll.hpp>
+#include <sihd/sys/SigThreadBlocker.hpp>
 #include <sihd/util/Defer.hpp>
 #include <sihd/util/Logger.hpp>
 
@@ -39,9 +41,6 @@ SIHD_NEW_LOGGER("sihd::sys::clipboard::wayland");
 
 namespace
 {
-
-// a hostile selection owner may stream forever inside the deadline budget
-constexpr size_t max_selection_bytes = 64 * 1024 * 1024;
 
 class Connection: public internal::wayland::Connection
 {
@@ -128,7 +127,7 @@ bool read_fd_until_eof(int fd, Timestamp deadline, ArrByte & out)
         ssize_t bytes = ::read(fd, buf, sizeof(buf));
         if (bytes > 0)
         {
-            if (out.size() + static_cast<size_t>(bytes) > max_selection_bytes)
+            if (out.size() + static_cast<size_t>(bytes) > internal::max_clipboard_bytes)
                 return false;
             out.push_back(reinterpret_cast<const int8_t *>(buf), static_cast<size_t>(bytes));
             continue;
@@ -148,6 +147,8 @@ bool write_fd_all(int fd, Timestamp deadline, std::string_view data)
     // Non-blocking: on a blocking fd a full pipe hangs the write in the kernel and the deadline never hits
     if (fcntl(fd, F_SETFL, O_NONBLOCK) != 0)
         return false;
+    // EPIPE instead of a SIGPIPE killing the process when the consumer closed its end
+    SigThreadBlocker blocker {SIGPIPE};
     Poll poll {1};
     poll.set_write_fd(fd);
 
@@ -278,11 +279,14 @@ class DataControl
                          fmt::join(found->second, ", "));
 
             std::vector<RawContent> contents;
+            size_t total = 0;
             for (const auto & [offered_mime, label] : fetch_list)
             {
                 auto data = receive_offer_data<Derived>(_conn, deadline, offer, offered_mime.c_str());
-                if (data.has_value())
-                    contents.push_back(RawContent {label, std::move(*data)});
+                if (!data.has_value() || data->size() > internal::max_clipboard_bytes - total)
+                    continue;
+                total += data->size();
+                contents.push_back(RawContent {label, std::move(*data)});
             }
             return contents;
         }

@@ -1,9 +1,11 @@
 #include <array>
+#include <filesystem>
 #include <string>
 
 #include <gtest/gtest.h>
 
 #include <sihd/sys/CrashHandler.hpp>
+#include <sihd/sys/TmpDir.hpp>
 #include <sihd/sys/fs.hpp>
 #include <sihd/sys/os.hpp>
 #include <sihd/sys/proc.hpp>
@@ -14,6 +16,7 @@
 
 #if !defined(__SIHD_WINDOWS__)
 # include <signal.h>
+# include <sys/stat.h>
 #endif
 
 #include "test_helper.hpp"
@@ -135,5 +138,35 @@ TEST_F(TestCrashHandler, test_crash_handler_dump)
 
     (void)fs::remove_file(dump_path);
 }
+
+#if !defined(__SIHD_WINDOWS__)
+TEST_F(TestCrashHandler, test_crash_dump_is_private_and_never_written_through_a_link)
+{
+    if constexpr (build::is_emscripten)
+        GTEST_SKIP() << "emscripten has no sigaltstack";
+
+    TmpDir tmp_dir;
+    ASSERT_TRUE(tmp_dir);
+    const std::string dump_path = fs::combine(tmp_dir.path(), "crash.dmp");
+    const std::string link_path = fs::combine(tmp_dir.path(), "planted.dmp");
+    const std::string victim_path = fs::combine(tmp_dir.path(), "victim.txt");
+    ASSERT_TRUE(fs::write(victim_path, "victim content").has_value());
+    std::filesystem::create_symlink(victim_path, link_path);
+    const mode_t previous_umask = ::umask(022);
+    Defer restore_umask([previous_umask] { ::umask(previous_umask); });
+
+    const std::vector<std::string> private_args = {helper_path(), "crash", dump_path};
+    const std::vector<std::string> linked_args = {helper_path(), "crash", link_path};
+    const int private_code = proc::execute(private_args, {}).get();
+    const int linked_code = proc::execute(linked_args, {}).get();
+
+    EXPECT_EQ(private_code, 128 + 11);
+    EXPECT_EQ(linked_code, 128 + 11);
+    struct stat dump_stat {};
+    ASSERT_EQ(::stat(dump_path.c_str(), &dump_stat), 0);
+    EXPECT_EQ(dump_stat.st_mode & 0777u, 0600u);
+    EXPECT_EQ(fs::read_all(victim_path).value_or(""), "victim content");
+}
+#endif
 
 } // namespace test

@@ -87,6 +87,23 @@ TEST_F(TestSleepWatcher, test_sleep_waits_for_the_callback_then_resumes)
     EXPECT_EQ(_client.finish(), 0);
 }
 
+TEST_F(TestSleepWatcher, test_forged_prepare_for_sleep_is_ignored)
+{
+    if (!can_forge_signal())
+        GTEST_SKIP() << "no busctl";
+    ASSERT_TRUE(_client.start(_bus.address(), {"sleep-watch"}));
+    answer_inhibit_with_pipe(_server, _first_lock);
+    ASSERT_EQ(_client.next_line(), "started");
+
+    ASSERT_TRUE(
+        forge_signal(_bus.address(),
+                     {"/org/freedesktop/login1", "org.freedesktop.login1.Manager", "PrepareForSleep", "b", "true"}));
+    this->send_prepare_for_sleep(false);
+    answer_inhibit_with_pipe(_server, _second_lock);
+
+    EXPECT_EQ(_client.next_line(), "resumed");
+}
+
 TEST_F(TestSleepWatcher, test_started_twice)
 {
     ASSERT_TRUE(_client.start(_bus.address(), {"sleep-watch", "twice=1"}));

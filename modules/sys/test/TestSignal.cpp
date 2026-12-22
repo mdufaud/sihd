@@ -185,6 +185,63 @@ TEST_F(TestSignal, test_signal_watcher)
     EXPECT_EQ(sig.load(), sig_term);
 }
 
+#if !defined(__SIHD_WINDOWS__)
+TEST_F(TestSignal, test_signal_watcher_catches_a_signal_taken_by_an_older_thread)
+{
+    if constexpr (build::is_emscripten)
+        GTEST_SKIP() << "no per-thread signal delivery";
+    if (os::is_run_by_valgrind())
+        GTEST_SKIP() << "Buggy with valgrind";
+
+    Synchronizer release(2);
+    Synchronizer notified(2);
+    std::jthread older_thread([&release] { (void)release.sync(std::chrono::seconds(5)); });
+
+    SigWatcher watcher("older-thread-test");
+    ASSERT_TRUE(watcher.add_signal(sig_term));
+    ASSERT_TRUE(watcher.set_polling_frequency(100));
+    Handler<SigWatcher *> handler([&notified](SigWatcher *) { (void)notified.sync(std::chrono::seconds(2)); });
+    watcher.add_observer(&handler);
+    ASSERT_TRUE(watcher.start());
+
+    ASSERT_EQ(pthread_kill(older_thread.native_handle(), sig_term), 0);
+    const bool caught = notified.sync(std::chrono::seconds(2));
+    (void)release.sync(std::chrono::seconds(5));
+    watcher.stop();
+
+    EXPECT_TRUE(caught);
+}
+
+TEST_F(TestSignal, test_signal_watcher_stops_from_its_own_callback)
+{
+    if constexpr (build::is_emscripten)
+        GTEST_SKIP() << "emscripten has no fork";
+    if (os::is_run_by_valgrind())
+        GTEST_SKIP() << "fork under valgrind";
+    if constexpr (build::is_run_with_tsan)
+        GTEST_SKIP() << "tsan never delivers a signal raised in a forked child";
+    GTEST_FLAG_SET(death_test_style, "fast");
+
+    EXPECT_EXIT(
+        {
+            alarm(10);
+            Synchronizer stopped(2);
+            SigWatcher watcher("stop-in-callback-test");
+            Handler<SigWatcher *> handler([&stopped](SigWatcher *self) {
+                self->stop();
+                (void)stopped.sync(std::chrono::seconds(5));
+            });
+            watcher.add_observer(&handler);
+            const bool started = watcher.add_signal(sig_term) && watcher.set_polling_frequency(100) && watcher.start();
+            kill(getpid(), sig_term);
+            const bool returned = stopped.sync(std::chrono::seconds(5));
+            std::_Exit(started && returned && !watcher.is_running() ? 0 : 1);
+        },
+        ::testing::ExitedWithCode(0),
+        "");
+}
+#endif
+
 TEST_F(TestSignal, test_signal_watcher_add_after_start_refused)
 {
     SigWatcher watcher("add-after-start-test");

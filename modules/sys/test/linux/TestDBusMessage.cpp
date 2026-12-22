@@ -10,6 +10,8 @@
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/time.hpp>
 
+#include "private_dbus.hpp"
+
 namespace test
 {
 using namespace sihd::util;
@@ -725,6 +727,121 @@ TEST_F(TestDBusMessage, test_open_bad_address)
     EXPECT_TRUE(opened.error().message.starts_with("org.freedesktop.DBus.Error.BadAddress: "))
         << opened.error().message;
     EXPECT_FALSE(connection.is_open());
+}
+
+TEST_F(TestDBusMessage, test_receive_drops_a_signal_from_another_sender)
+{
+    if (!PrivateDBus::available() || !can_forge_signal())
+        GTEST_SKIP() << "no dbus-daemon or busctl";
+    PrivateDBus bus;
+    ASSERT_TRUE(bus.start());
+    Connection service;
+    ASSERT_TRUE(service.open(bus.address()).has_value());
+    ASSERT_TRUE(service.request_name("org.sihd.Service").has_value());
+    Connection client;
+    ASSERT_TRUE(client.open(bus.address()).has_value());
+    ASSERT_TRUE(client.add_match("type='signal',sender='org.sihd.Service',interface='org.sihd.Test',member='Changed'")
+                    .has_value());
+
+    ASSERT_TRUE(forge_signal(bus.address(), {"/org/sihd/Test", "org.sihd.Test", "Changed", "s", "forged"}));
+    Message signal;
+    ASSERT_TRUE(signal.signal("/org/sihd/Test", "org.sihd.Test", "Changed").has_value());
+    ASSERT_TRUE(signal.add("genuine").has_value());
+    ASSERT_TRUE(signal.send(service).has_value());
+    auto received = receive_member(client, "Changed");
+
+    ASSERT_TRUE(received.has_value());
+    EXPECT_EQ(Iter(*received).get<std::string>().value_or(""), "genuine");
+}
+
+TEST_F(TestDBusMessage, test_receive_follows_the_owner_of_a_matched_name)
+{
+    if (!PrivateDBus::available())
+        GTEST_SKIP() << "no dbus-daemon";
+    PrivateDBus bus;
+    ASSERT_TRUE(bus.start());
+    Connection client;
+    ASSERT_TRUE(client.open(bus.address()).has_value());
+    ASSERT_TRUE(client.add_match("type='signal',sender='org.sihd.Service',interface='org.sihd.Test',member='Changed'")
+                    .has_value());
+    Connection service;
+    ASSERT_TRUE(service.open(bus.address()).has_value());
+    ASSERT_TRUE(service.request_name("org.sihd.Service").has_value());
+
+    Message signal;
+    ASSERT_TRUE(signal.signal("/org/sihd/Test", "org.sihd.Test", "Changed").has_value());
+    ASSERT_TRUE(signal.add("late owner").has_value());
+    ASSERT_TRUE(signal.send(service).has_value());
+    auto received = receive_member(client, "Changed");
+
+    ASSERT_TRUE(received.has_value());
+    EXPECT_EQ(Iter(*received).get<std::string>().value_or(""), "late owner");
+}
+
+TEST_F(TestDBusMessage, test_append_on_a_sent_message_is_refused)
+{
+    if (!PrivateDBus::available())
+        GTEST_SKIP() << "no dbus-daemon";
+    PrivateDBus bus;
+    ASSERT_TRUE(bus.start());
+    GTEST_FLAG_SET(death_test_style, "fast");
+
+    EXPECT_EXIT(
+        {
+            Connection connection;
+            const bool sent = connection.open(bus.address()).has_value() && _message.send(connection).has_value();
+            const bool refused = !_message.add("late").has_value();
+            std::_Exit(sent && refused ? 0 : 1);
+        },
+        ::testing::ExitedWithCode(0),
+        "");
+}
+
+TEST_F(TestDBusMessage, test_call_with_a_negative_timeout_waits_for_the_reply)
+{
+    if (!PrivateDBus::available())
+        GTEST_SKIP() << "no dbus-daemon";
+    PrivateDBus bus;
+    ASSERT_TRUE(bus.start());
+    GTEST_FLAG_SET(death_test_style, "fast");
+
+    EXPECT_EXIT(
+        {
+            Connection connection;
+            Message request;
+            const bool built = connection.open(bus.address()).has_value()
+                               && request
+                                      .method_call("org.freedesktop.DBus",
+                                                   "/org/freedesktop/DBus",
+                                                   "org.freedesktop.DBus",
+                                                   "GetId")
+                                      .has_value();
+            const bool replied = built && request.call(connection, Duration(time::sec(-1))).has_value();
+            std::_Exit(replied ? 0 : 1);
+        },
+        ::testing::ExitedWithCode(0),
+        "");
+}
+
+TEST_F(TestDBusMessage, test_send_refuses_an_abandoned_message)
+{
+    if (!PrivateDBus::available())
+        GTEST_SKIP() << "no dbus-daemon";
+    PrivateDBus bus;
+    ASSERT_TRUE(bus.start());
+    Connection connection;
+    ASSERT_TRUE(connection.open(bus.address()).has_value());
+    {
+        Appender body(_message);
+        auto names = body.open_array("s");
+        ASSERT_TRUE(names.has_value()) << names.error().message;
+    }
+
+    const auto sent = _message.send(connection);
+    const auto alive = connection.name_has_owner("org.freedesktop.DBus");
+
+    EXPECT_FALSE(sent.has_value());
+    EXPECT_TRUE(alive.value_or(false));
 }
 
 } // namespace test

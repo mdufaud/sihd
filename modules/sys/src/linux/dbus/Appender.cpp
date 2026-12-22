@@ -44,6 +44,8 @@ struct Appender::Impl
         Impl *child = nullptr;
         // a dropped open container leaves the whole message unusable
         bool abandoned = false;
+        // a sent or received message: libdbus aborts on a write
+        bool locked = false;
         bool constrained = false;
         bool repeat = false;
         std::string expected;
@@ -78,6 +80,8 @@ struct Appender::Impl
 
         Result<void> check_writable() const
         {
+            if (locked)
+                return std::unexpected(Error(invalid_argument, "dbus message was already sent or received"));
             if (abandoned)
                 return std::unexpected(Error(invalid_argument, "dbus message has an abandoned container"));
             if (child != nullptr)
@@ -159,7 +163,9 @@ Appender::Appender(Message & message)
         _impl = std::make_unique<Impl>();
         _impl->abandoned = message._impl->abandoned;
         _impl->message_abandoned = &message._impl->abandoned;
-        dbus_message_iter_init_append(message._impl->message, &_impl->iter);
+        _impl->locked = dbus_message_get_serial(message._impl->message) != 0;
+        if (!_impl->locked)
+            dbus_message_iter_init_append(message._impl->message, &_impl->iter);
     }
 }
 

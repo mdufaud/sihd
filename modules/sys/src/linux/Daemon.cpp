@@ -16,6 +16,20 @@ SIHD_LOGGER;
 
 #if !defined(__SIHD_EMSCRIPTEN__)
 
+namespace
+{
+
+// real, effective and saved: no other group can be taken back
+bool runs_with_group(gid_t gid)
+{
+    gid_t real = 0;
+    gid_t effective = 0;
+    gid_t saved = 0;
+    return getresgid(&real, &effective, &saved) == 0 && real == gid && effective == gid && saved == gid;
+}
+
+} // namespace
+
 bool Daemon::set_user(const std::string & user_name)
 {
     const auto user_id = user::user_id_of(user_name);
@@ -91,17 +105,24 @@ bool Daemon::run()
         _exit(3);
     }
 
-    if (_user.valid())
+    // a group alone, already held without root: nothing to change, and no right to call setgroups
+    const bool group_held = !_user.valid() && !user::is_root() && runs_with_group(_group.native());
+    if (_user.valid() || (_group_explicit && !group_held))
     {
-        if (chown(_pid_file_path.c_str(), _user.native(), _group.native()) != 0)
+        const user::UserId user_id = _user.valid() ? _user : user::effective_user();
+        if (fchown(_pid_file_mutex.file().fd(), user_id.native(), _group.native()) != 0)
         {
-            SIHD_LOG(warning, "Daemon: can't set pid file ownership to uid: {}", _user.to_string());
+            SIHD_LOG(warning, "Daemon: can't set pid file ownership to uid: {}", user_id.to_string());
         }
         // a daemon that keeps running as root after a requested drop is a privilege escalation
-        auto dropped = user::drop_privileges(_user, _group);
+        auto dropped = user::drop_privileges(user_id, _group);
         if (!dropped)
         {
-            SIHD_LOG(error, "Daemon: cannot drop privileges to uid {}: {}", _user.to_string(), dropped.error().message);
+            SIHD_LOG(error,
+                     "Daemon: cannot drop privileges to {}:{}: {}",
+                     user_id.to_string(),
+                     _group.to_string(),
+                     dropped.error().message);
             _exit(4);
         }
     }

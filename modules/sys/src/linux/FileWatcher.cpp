@@ -33,43 +33,18 @@ SIHD_LOGGER;
 
 struct FileWatcher::Impl: public IHandler<sihd::sys::Poll *>
 {
+        // paths of one inode share a watch descriptor
         struct Watcher
         {
-                Watcher() = default;
-                ~Watcher() { this->close(); }
-
-                Watcher(Watcher && other) noexcept { *this = std::move(other); }
-
-                Watcher & operator=(Watcher && other) noexcept
-                {
-                    if (this != &other)
-                    {
-                        this->close();
-                        path = std::move(other.path);
-                        inotify_fd = other.inotify_fd;
-                        watch_fd = other.watch_fd;
-                        old_filename = std::move(other.old_filename);
-                        other.watch_fd = -1;
-                    }
-                    return *this;
-                }
-
-                void close()
-                {
-#if defined(INOTIFY_ENABLED)
-                    if (watch_fd >= 0 && inotify_fd >= 0)
-                    {
-                        inotify_rm_watch(inotify_fd, watch_fd);
-                        watch_fd = -1;
-                        inotify_fd = -1;
-                    }
-#endif
-                }
-
                 std::string path;
-                int inotify_fd = -1;
                 int watch_fd = -1;
-                std::string old_filename;
+        };
+
+        // a move waiting for its second half
+        struct Move
+        {
+                uint32_t cookie;
+                size_t event_index;
         };
 
         Impl(std::vector<FileWatcherEvent> & events): _events(events)
@@ -88,6 +63,7 @@ struct FileWatcher::Impl: public IHandler<sihd::sys::Poll *>
         std::list<Watcher> _watchers;
 
         void handle(Poll *poll);
+        void add_events(const struct inotify_event & event, std::vector<Move> & moves);
 
         void init();
         Result<void> add_watch(const std::string & path);
@@ -109,8 +85,12 @@ bool FileWatcher::Impl::rm_watch(const std::string & path)
     const bool found = it != _watchers.end();
     if (found)
     {
-        it->close();
+        const int watch_fd = it->watch_fd;
         _watchers.erase(it);
+#if defined(INOTIFY_ENABLED)
+        if (std::ranges::none_of(_watchers, [watch_fd](const Watcher & w) { return w.watch_fd == watch_fd; }))
+            inotify_rm_watch(_inotify_fd, watch_fd);
+#endif
     }
     return found;
 }
@@ -140,11 +120,7 @@ Result<void> FileWatcher::Impl::add_watch(const std::string & path)
     int watch_fd = inotify_add_watch(_inotify_fd, path.c_str(), IN_ALL_EVENTS);
     if (watch_fd < 0)
         return std::unexpected(Error::from_errno("could not watch '{}'", path));
-    Watcher watcher;
-    watcher.path = path;
-    watcher.inotify_fd = _inotify_fd;
-    watcher.watch_fd = watch_fd;
-    _watchers.emplace_back(std::move(watcher));
+    _watchers.emplace_back(Watcher {.path = path, .watch_fd = watch_fd});
 
     return {};
 #else
@@ -176,6 +152,83 @@ void FileWatcher::Impl::terminate()
 #endif
 }
 
+#if defined(INOTIFY_ENABLED)
+
+void FileWatcher::Impl::add_events(const struct inotify_event & event, std::vector<Move> & moves)
+{
+    if (event.mask & IN_Q_OVERFLOW)
+    {
+        _events.emplace_back(FileWatcherEvent {.type = FileWatcherEventType::overflow, .watch_path = ""});
+        return;
+    }
+
+    FileWatcherEventType type;
+    if (event.mask & IN_CREATE)
+        type = FileWatcherEventType::created;
+    else if (event.mask & IN_DELETE)
+        type = FileWatcherEventType::deleted;
+    else if (event.mask & IN_MODIFY)
+        type = FileWatcherEventType::modified;
+    else if (event.mask & IN_OPEN)
+        type = FileWatcherEventType::opened;
+    else if (event.mask & IN_ACCESS)
+        type = FileWatcherEventType::accessed;
+    else if (event.mask & IN_CLOSE)
+        type = FileWatcherEventType::closed;
+    // deleted and created until the other half of the move is read
+    else if (event.mask & IN_MOVED_FROM)
+        type = FileWatcherEventType::deleted;
+    else if (event.mask & IN_MOVED_TO)
+        type = FileWatcherEventType::created;
+    else if (event.mask & (IN_DELETE_SELF | IN_MOVE_SELF | IN_UNMOUNT | IN_IGNORED))
+        type = FileWatcherEventType::terminated;
+    else
+        return;
+
+    std::vector<std::string> paths;
+    for (const Watcher & watcher : _watchers)
+    {
+        if (watcher.watch_fd == event.wd)
+            paths.emplace_back(watcher.path);
+    }
+    // the last events of an unwatched path still come in
+    if (paths.empty())
+        return;
+
+    for (const std::string & path : paths)
+    {
+        FileWatcherEvent fw_event;
+        fw_event.type = type;
+        fw_event.watch_path = path;
+        if (event.len > 0)
+            fw_event.filename = std::string(event.name);
+
+        if (event.mask & IN_MOVED_TO)
+        {
+            const auto from = std::ranges::find_if(moves, [this, &event, &path](const Move & move) {
+                return move.cookie == event.cookie && _events[move.event_index].watch_path == path;
+            });
+            if (from != moves.end())
+            {
+                FileWatcherEvent & renamed = _events[from->event_index];
+                renamed.type = FileWatcherEventType::renamed;
+                renamed.old_filename = std::move(renamed.filename);
+                renamed.filename = std::move(fw_event.filename);
+                moves.erase(from);
+                continue;
+            }
+        }
+        if (event.mask & IN_MOVED_FROM)
+            moves.emplace_back(Move {.cookie = event.cookie, .event_index = _events.size()});
+
+        _events.emplace_back(std::move(fw_event));
+        if (type == FileWatcherEventType::terminated)
+            this->rm_watch(path);
+    }
+}
+
+#endif
+
 void FileWatcher::Impl::handle(Poll *poll)
 {
 #if defined(INOTIFY_ENABLED)
@@ -206,88 +259,12 @@ void FileWatcher::Impl::handle(Poll *poll)
                 return;
             }
 
+            std::vector<Move> moves;
             int offset = 0;
             while (offset < length)
             {
                 struct inotify_event *event = (struct inotify_event *)&_buffer.data()[offset];
-
-                if (event->mask & IN_Q_OVERFLOW)
-                {
-                    _events.emplace_back(FileWatcherEvent {.type = FileWatcherEventType::overflow, .watch_path = ""});
-                    offset += EVENT_SIZE + event->len;
-                    continue;
-                }
-
-                auto it = std::find_if(_watchers.begin(), _watchers.end(), [event](const Watcher & w) {
-                    return w.watch_fd == event->wd;
-                });
-
-                if (it == _watchers.end())
-                {
-                    SIHD_LOG(warning, "FileWatcher: watch not found {}", event->wd);
-                    offset += EVENT_SIZE + event->len;
-                    continue;
-                }
-
-                bool add_event = true;
-                Watcher & watcher = *it;
-
-                FileWatcherEvent fw_event;
-                fw_event.watch_path = watcher.path;
-                if (event->len > 0)
-                    fw_event.filename = std::string(event->name);
-
-                if (event->mask & IN_CREATE)
-                {
-                    fw_event.type = FileWatcherEventType::created;
-                }
-                else if (event->mask & IN_DELETE)
-                {
-                    fw_event.type = FileWatcherEventType::deleted;
-                }
-                else if (event->mask & IN_MODIFY)
-                {
-                    fw_event.type = FileWatcherEventType::modified;
-                }
-                else if (event->mask & IN_OPEN)
-                {
-                    fw_event.type = FileWatcherEventType::opened;
-                }
-                else if (event->mask & IN_ACCESS)
-                {
-                    fw_event.type = FileWatcherEventType::accessed;
-                }
-                else if (event->mask & IN_CLOSE)
-                {
-                    fw_event.type = FileWatcherEventType::closed;
-                }
-                else if (event->mask & IN_MOVED_FROM)
-                {
-                    watcher.old_filename = std::move(fw_event.filename);
-                    add_event = false;
-                }
-                else if (event->mask & IN_MOVED_TO)
-                {
-                    fw_event.type = FileWatcherEventType::renamed;
-                    fw_event.old_filename = std::move(watcher.old_filename);
-                    watcher.old_filename.clear();
-                }
-                else if (event->mask & IN_DELETE_SELF || event->mask & IN_MOVE_SELF || event->mask & IN_UNMOUNT
-                         || event->mask & IN_IGNORED)
-                {
-                    fw_event.type = FileWatcherEventType::terminated;
-                    this->rm_watch(watcher.path);
-                }
-                else
-                {
-                    add_event = false;
-                }
-
-                if (add_event)
-                {
-                    _events.emplace_back(std::move(fw_event));
-                }
-
+                this->add_events(*event, moves);
                 offset += EVENT_SIZE + event->len;
             }
         }
@@ -352,7 +329,8 @@ bool FileWatcher::is_watching(const std::string & path) const
 
 void FileWatcher::clear()
 {
-    _impl->terminate();
+    while (!_impl->_watchers.empty())
+        _impl->rm_watch(std::string(_impl->_watchers.front().path));
 }
 
 } // namespace sihd::sys

@@ -15,10 +15,14 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstdio>
+#include <mutex>
 #include <stdexcept>
+#include <tuple>
+#include <vector>
 
 #ifndef SIHD_PROCESS_READ_BUFFER_SIZE
 # define SIHD_PROCESS_READ_BUFFER_SIZE 2048
@@ -61,11 +65,23 @@ namespace
 
 constexpr int default_pipe_capacity = 65536;
 
+// the pipe ends every Process holds: a function child never execs, it closes them itself
+std::mutex g_pipes_mutex;
+std::vector<int> g_pipes;
+
 void safe_close(int & fd)
 {
     if (fd == -1)
         return;
-    if (close(fd) == -1)
+    int ret = 0;
+    {
+        // one critical section: the number can be reused by the next pipe
+        std::lock_guard lock(g_pipes_mutex);
+        ret = close(fd);
+        if (ret == 0)
+            std::erase(g_pipes, fd);
+    }
+    if (ret == -1)
     {
         SIHD_LOG(error, "Process: could not close fd: {}", os::last_error_str());
     }
@@ -82,20 +98,28 @@ void add_dup_action(posix_spawn_file_actions_t *actions, int dup_from, int dup_t
     if (dup_from >= 0 && dup_to >= 0)
     {
         posix_spawn_file_actions_adddup2(actions, dup_from, dup_to);
-        if (dup_from != dup_to)
+        if (dup_from != dup_to && dup_from > STDERR_FILENO)
             posix_spawn_file_actions_addclose(actions, dup_from);
     }
 }
 
+// 0 to 2 are the child's own streams: already replaced, never closed
 void add_close_action(posix_spawn_file_actions_t *actions, int fd)
 {
-    if (fd >= 0)
+    if (fd > STDERR_FILENO)
         posix_spawn_file_actions_addclose(actions, fd);
 }
 
 #endif // ENABLE_SPAWN
 
 #if defined(ENABLE_FORK)
+
+// between fork and exec: async-signal-safe calls only, no logger
+void close_above_std(int fd)
+{
+    if (fd > STDERR_FILENO)
+        close(fd);
+}
 
 void dup_close(int fd_from, int fd_to)
 {
@@ -105,14 +129,20 @@ void dup_close(int fd_from, int fd_to)
     if (fd_from == fd_to)
     {
         if (fcntl(fd_to, F_SETFD, 0) == -1)
-            SIHD_LOG(error, "Process: could not clear close-on-exec: {}", os::last_error_str());
+            internal::child_write_stderr_errno("Process: could not clear close-on-exec", errno);
         return;
     }
     if (dup2(fd_from, fd_to) == -1)
-    {
-        SIHD_LOG(error, "Process: could not duplicate fd: {}", os::last_error_str());
-    }
-    safe_close(fd_from);
+        internal::child_write_stderr_errno("Process: could not duplicate fd", errno);
+    close_above_std(fd_from);
+}
+
+// in the forked child only: no lock, no allocation
+void close_process_pipes()
+{
+    for (const int fd : g_pipes)
+        close_above_std(fd);
+    g_pipes.clear();
 }
 
 #endif // ENABLE_FORK
@@ -121,10 +151,22 @@ std::pair<int, int> make_pipe()
 {
     std::array<int, 2> fd;
 
+    std::lock_guard lock(g_pipes_mutex);
     // other children must not inherit a pipe end: dup2 onto a std fd clears the flag
     if (pipe2(fd.data(), O_CLOEXEC) < 0)
         throw std::runtime_error("Cannot make pipe");
+    g_pipes.insert(g_pipes.end(), fd.begin(), fd.end());
     return std::make_pair(fd[0], fd[1]);
+}
+
+// fcntl(F_DUPFD_CLOEXEC): the copy of a pipe end is a pipe end too
+int duplicate_fd(int fd, int lowest)
+{
+    std::lock_guard lock(g_pipes_mutex);
+    const int copy = fcntl(fd, F_DUPFD_CLOEXEC, lowest);
+    if (copy >= 0 && std::ranges::contains(g_pipes, fd))
+        g_pipes.push_back(copy);
+    return copy;
 }
 
 bool read_pipe_into_callback(int fd, std::function<void(std::string_view)> fun)
@@ -193,6 +235,11 @@ struct StdFdWrapper
         std::string path;
         std::string pending;
         bool close_after_flush = false;
+        // the child end is the caller's descriptor: never closed here
+        bool borrowed = false;
+
+        void release_child_end(int & fd);
+        Result<void> lift_child_end(int & fd, int target);
 
         void add_pipe();
         bool process_read_pipe();
@@ -219,6 +266,29 @@ void StdFdWrapper::add_pipe()
     auto [fd_read, fd_write] = make_pipe();
     this->fd_read = fd_read;
     this->fd_write = fd_write;
+    this->borrowed = false;
+}
+
+void StdFdWrapper::release_child_end(int & fd)
+{
+    if (this->borrowed)
+        fd = -1;
+    else
+        safe_close(fd);
+    this->borrowed = false;
+}
+
+// the child wires 0 to 2 in order: a source among them that is not its own target moves above
+Result<void> StdFdWrapper::lift_child_end(int & fd, int target)
+{
+    if (fd < 0 || fd > STDERR_FILENO || fd == target)
+        return {};
+    const int moved = duplicate_fd(fd, STDERR_FILENO + 1);
+    if (moved < 0)
+        return std::unexpected(Error::from_errno("could not duplicate descriptor {}", fd));
+    this->release_child_end(fd);
+    fd = moved;
+    return {};
 }
 
 bool StdFdWrapper::process_read_pipe()
@@ -267,6 +337,13 @@ void StdFdWrapper::reset()
 void StdFdWrapper::close()
 {
     this->action = Close;
+    // only one of both ends can be borrowed, the other is -1 or ours
+    if (this->borrowed)
+    {
+        this->fd_read = -1;
+        this->fd_write = -1;
+        this->borrowed = false;
+    }
     safe_close(this->fd_read);
     safe_close(this->fd_write);
     this->fun = nullptr;
@@ -290,6 +367,7 @@ void StdFdWrapper::redirect_to(Process::FileDescType fd)
 {
     this->fun = nullptr;
     this->fd_write = fd;
+    this->borrowed = true;
 }
 
 bool StdFdWrapper::redirect_to_file(const std::string & path, bool append, mode_t open_mode)
@@ -297,6 +375,7 @@ bool StdFdWrapper::redirect_to_file(const std::string & path, bool append, mode_
     this->fun = nullptr;
     bool success = false;
     this->fd_write = open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : O_TRUNC), open_mode);
+    this->borrowed = false;
     success = this->fd_write >= 0;
     if (success)
         this->action = append ? FileAppend : File;
@@ -540,10 +619,11 @@ Process & Process::stdin_from(FileDescType fd)
     std::lock_guard lock(_impl->stdin_mutex);
     StdFdWrapper & std_in = _impl->pipe.std_in;
     // the replaced pipe would leak its child end and swallow the pending input
-    safe_close(std_in.fd_read);
+    std_in.release_child_end(std_in.fd_read);
     safe_close(std_in.fd_write);
     std_in.pending.clear();
     std_in.fd_read = fd;
+    std_in.borrowed = true;
     return *this;
 }
 
@@ -557,6 +637,8 @@ bool Process::stdin_from_file(const std::string & path)
         return false;
     }
     this->stdin_from(fd);
+    // opened here, not the caller's
+    _impl->pipe.std_in.borrowed = false;
     return true;
 }
 
@@ -588,6 +670,8 @@ Process & Process::stdout_to(Process & proc)
 {
     _impl->pipe.std_out.add_pipe();
     proc.stdin_from(_impl->pipe.std_out.fd_read);
+    // the pipe end now belongs to the other process
+    proc._impl->pipe.std_in.borrowed = false;
     _impl->pipe.std_out.zero_fd_read();
     return *this;
 }
@@ -625,6 +709,8 @@ Process & Process::stderr_to(Process & proc)
 {
     _impl->pipe.std_err.add_pipe();
     proc.stdin_from(_impl->pipe.std_err.fd_read);
+    // the pipe end now belongs to the other process
+    proc._impl->pipe.std_in.borrowed = false;
     _impl->pipe.std_err.zero_fd_read();
     return *this;
 }
@@ -640,9 +726,36 @@ Result<void> Process::_do_fork(const std::vector<const char *> & argv)
 {
     // the exec array is owned here: nothing may allocate in the forked child
     internal::ExecEnviron exec_env = internal::to_exec_environ(_env);
-    pid_t pid;
-    if ((pid = fork()) < 0)
+    // closed by a successful exec, carries errno otherwise
+    std::array<int, 2> report {-1, -1};
+    Defer close_report([&report] {
+        safe_close(report[0]);
+        safe_close(report[1]);
+    });
+    if (!_fun_to_execute)
+    {
+        std::tie(report[0], report[1]) = make_pipe();
+        if (report[1] <= STDERR_FILENO)
+        {
+            const int moved = duplicate_fd(report[1], STDERR_FILENO + 1);
+            if (moved < 0)
+                return std::unexpected(Error::from_errno("could not move the exec report pipe"));
+            safe_close(report[1]);
+            report[1] = moved;
+        }
+    }
+
+    // held across the fork: the list the child gets matches its descriptors
+    std::unique_lock pipes_lock(g_pipes_mutex);
+    const pid_t pid = fork();
+    const int fork_errno = errno;
+    // by the forking thread on both sides
+    pipes_lock.unlock();
+    if (pid < 0)
+    {
+        errno = fork_errno;
         return std::unexpected(Error::from_errno("fork failed"));
+    }
     if (pid == 0)
     {
         if (!_chroot.empty())
@@ -653,7 +766,7 @@ Result<void> Process::_do_fork(const std::vector<const char *> & argv)
                 _exit(2);
             }
             // a cwd kept outside the new root reaches the real filesystem through ..
-            if (!fs::chdir("/"))
+            if (::chdir("/") != 0)
             {
                 internal::child_write_stderr_errno("Process: chdir to the new root failed", errno);
                 _exit(2);
@@ -662,7 +775,7 @@ Result<void> Process::_do_fork(const std::vector<const char *> & argv)
 
         if (!_chdir.empty())
         {
-            if (!fs::chdir(_chdir.c_str()))
+            if (::chdir(_chdir.c_str()) != 0)
             {
                 internal::child_write_stderr_errno("Process: chdir failed", errno);
                 _exit(3);
@@ -674,14 +787,14 @@ Result<void> Process::_do_fork(const std::vector<const char *> & argv)
         else
         {
             dup_close(_impl->pipe.std_in.fd_read, STDIN_FILENO);
-            safe_close(_impl->pipe.std_in.fd_write);
+            close_above_std(_impl->pipe.std_in.fd_write);
         }
         if (_impl->pipe.std_out.action == Close)
             close(STDOUT_FILENO);
         else
         {
             dup_close(_impl->pipe.std_out.fd_write, STDOUT_FILENO);
-            safe_close(_impl->pipe.std_out.fd_read);
+            close_above_std(_impl->pipe.std_out.fd_read);
         }
 
         if (_impl->pipe.std_err.action == Close)
@@ -689,7 +802,7 @@ Result<void> Process::_do_fork(const std::vector<const char *> & argv)
         else
         {
             dup_close(_impl->pipe.std_err.fd_write, STDERR_FILENO);
-            safe_close(_impl->pipe.std_err.fd_read);
+            close_above_std(_impl->pipe.std_err.fd_read);
         }
         int status = 0;
         if (_fun_to_execute)
@@ -697,9 +810,9 @@ Result<void> Process::_do_fork(const std::vector<const char *> & argv)
             // never let an exception unwind here: the child would run the parent's code as a second copy
             try
             {
-                if (auto applied = internal::apply(_env); !applied)
-                    internal::child_write_stderr("Process: failed to apply environment: " + applied.error().message
-                                                 + "\n");
+                close_process_pipes();
+                // setenv would wait forever on a lock another thread of the parent held at the fork
+                environ = const_cast<char **>(exec_env.array.data());
                 status = _fun_to_execute();
             }
             catch (...)
@@ -709,10 +822,31 @@ Result<void> Process::_do_fork(const std::vector<const char *> & argv)
             }
         }
         else
-            status = execvpe(argv[0],
-                             const_cast<char *const *>(&(argv[0])),
-                             const_cast<char *const *>(&(exec_env.array[0])));
+        {
+            execvpe(argv[0], const_cast<char *const *>(&(argv[0])), const_cast<char *const *>(&(exec_env.array[0])));
+            const int exec_errno = errno;
+            [[maybe_unused]] const ssize_t reported = write(report[1], &exec_errno, sizeof(exec_errno));
+            status = failure_return_code;
+        }
         _exit(status);
+    }
+    if (!_fun_to_execute)
+    {
+        safe_close(report[1]);
+        int exec_errno = 0;
+        ssize_t received = -1;
+        while (received < 0)
+        {
+            received = read(report[0], &exec_errno, sizeof(exec_errno));
+            if (received < 0 && errno != EINTR)
+                break;
+        }
+        if (received == static_cast<ssize_t>(sizeof(exec_errno)))
+        {
+            while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR)
+                ;
+            return std::unexpected(Error(error_errno(exec_errno), "could not spawn '{}'", argv[0]));
+        }
     }
     _impl->process_watcher.watch(pid);
     return {};
@@ -741,14 +875,14 @@ Result<void> Process::_do_spawn(const std::vector<const char *> & argv)
         posix_spawn_file_actions_addchdir_np(&actions, _chdir.c_str());
 
     if (_impl->pipe.std_in.action == Close)
-        add_close_action(&actions, STDIN_FILENO);
+        posix_spawn_file_actions_addclose(&actions, STDIN_FILENO);
     else
     {
         add_dup_action(&actions, _impl->pipe.std_in.fd_read, STDIN_FILENO);
         add_close_action(&actions, _impl->pipe.std_in.fd_write);
     }
     if (_impl->pipe.std_out.action == Close)
-        add_close_action(&actions, STDOUT_FILENO);
+        posix_spawn_file_actions_addclose(&actions, STDOUT_FILENO);
     else
     {
         add_dup_action(&actions, _impl->pipe.std_out.fd_write, STDOUT_FILENO);
@@ -756,7 +890,7 @@ Result<void> Process::_do_spawn(const std::vector<const char *> & argv)
     }
 
     if (_impl->pipe.std_err.action == Close)
-        add_close_action(&actions, STDERR_FILENO);
+        posix_spawn_file_actions_addclose(&actions, STDERR_FILENO);
     else
     {
         add_dup_action(&actions, _impl->pipe.std_err.fd_write, STDERR_FILENO);
@@ -825,19 +959,28 @@ Result<void> Process::execute()
     c_argv.emplace_back(nullptr);
 
     // the child closes each source after its dup2: one fd shared by stdout and stderr needs a copy per stream
+    StdFdWrapper & std_in_end = _impl->pipe.std_in;
+    StdFdWrapper & std_out = _impl->pipe.std_out;
     StdFdWrapper & std_err = _impl->pipe.std_err;
+    auto lifted = std_in_end.lift_child_end(std_in_end.fd_read, STDIN_FILENO);
+    SIHD_UNEXPECTED_RETURN(lifted);
+    lifted = std_out.lift_child_end(std_out.fd_write, STDOUT_FILENO);
+    SIHD_UNEXPECTED_RETURN(lifted);
+    lifted = std_err.lift_child_end(std_err.fd_write, STDERR_FILENO);
+    SIHD_UNEXPECTED_RETURN(lifted);
     if (std_err.fd_write >= 0 && std_err.fd_write == _impl->pipe.std_out.fd_write)
     {
-        std_err.fd_write = fcntl(std_err.fd_write, F_DUPFD_CLOEXEC, 0);
+        std_err.fd_write = duplicate_fd(std_err.fd_write, 0);
         if (std_err.fd_write < 0)
             return std::unexpected(Error::from_errno("could not duplicate the descriptor shared by stdout and stderr"));
+        std_err.borrowed = false;
     }
 
     auto executed = this->_do_execute(c_argv);
     // the child ends belong to the child, whether it started or not
-    safe_close(_impl->pipe.std_in.fd_read);
-    safe_close(_impl->pipe.std_out.fd_write);
-    safe_close(_impl->pipe.std_err.fd_write);
+    std_in_end.release_child_end(std_in_end.fd_read);
+    std_out.release_child_end(std_out.fd_write);
+    std_err.release_child_end(std_err.fd_write);
     if (executed)
         this->_apply_child_policy();
 
@@ -869,6 +1012,7 @@ void Process::set_force_fork(bool active)
 
 pid_t Process::pid() const
 {
+    std::lock_guard lock(_impl->process_watcher.mutex);
     return _impl->process_watcher.pid;
 }
 
@@ -940,8 +1084,10 @@ bool Process::terminate()
 
 Result<void> Process::kill(int sig)
 {
-    // read once: a concurrent reap sets it to -1, and pid <= 0 signals a group or every user process
-    const pid_t pid = this->pid();
+    // held across the kill: a reap in between would free the pid for an unrelated process
+    std::lock_guard lock(_impl->process_watcher.mutex);
+    // pid <= 0 signals a group or every user process
+    const pid_t pid = _impl->process_watcher.pid;
     if (this->is_process_running() == false || pid <= 0)
         return std::unexpected(Error(ErrorCode::not_initialized, "process is not running"));
     if (sig < 0)

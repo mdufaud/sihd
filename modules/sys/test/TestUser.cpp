@@ -189,4 +189,13 @@ TEST_F(TestUser, test_user_drop_privileges_denied)
 }
 
 #endif
+TEST_F(TestUser, test_user_id_refuses_the_reserved_value)
+{
+    if constexpr (build::is_windows)
+        GTEST_SKIP() << "ids are SIDs on windows";
+
+    EXPECT_FALSE(user::UserId::from_string("4294967295").has_value());
+    EXPECT_FALSE(user::GroupId::from_string("4294967295").has_value());
+}
+
 } // namespace test

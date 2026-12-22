@@ -34,6 +34,12 @@ void forbid_auto_start(::DBusMessage *message)
         dbus_message_set_auto_start(message, FALSE);
 }
 
+// libdbus aborts on a negative timeout other than its own default
+int reply_timeout(Duration timeout)
+{
+    return timeout < Duration(0) ? DBUS_TIMEOUT_INFINITE : timeout.milliseconds_int();
+}
+
 // libdbus silently drops a message holding fds on a connection that cannot pass them
 Result<void> check_fds_sendable(::DBusConnection *connection, ::DBusMessage *message)
 {
@@ -42,8 +48,11 @@ Result<void> check_fds_sendable(::DBusConnection *connection, ::DBusMessage *mes
     return {};
 }
 
-Result<void> prepare_outgoing(::DBusConnection *connection, ::DBusMessage *message, bool auto_start)
+Result<void> prepare_outgoing(::DBusConnection *connection, ::DBusMessage *message, bool abandoned, bool auto_start)
 {
+    // the bus drops the connection that sends a half written body
+    if (abandoned)
+        return std::unexpected(Error(invalid_argument, "dbus message has an abandoned container"));
     auto sendable = check_fds_sendable(connection, message);
     SIHD_UNEXPECTED_RETURN(sendable);
     if (!auto_start)
@@ -249,13 +258,16 @@ Result<Message> Message::call(Connection & connection, Duration timeout) const
     if (_impl == nullptr)
         return std::unexpected(empty_message());
 
-    auto prepared = prepare_outgoing(connection._impl->connection, _impl->message, connection._auto_start);
+    auto prepared = prepare_outgoing(connection._impl->connection,
+                                     _impl->message,
+                                     _impl->abandoned,
+                                     connection._auto_start);
     SIHD_UNEXPECTED_RETURN(prepared);
     ::DBusError dbus_error;
     dbus_error_init(&dbus_error);
     ::DBusMessage *reply = dbus_connection_send_with_reply_and_block(connection._impl->connection,
                                                                      _impl->message,
-                                                                     timeout.milliseconds_int(),
+                                                                     reply_timeout(timeout),
                                                                      &dbus_error);
     if (reply == nullptr)
         return std::unexpected(dbus_error_take(dbus_error));
@@ -274,13 +286,16 @@ Result<std::vector<Message>>
     {
         if (request._impl == nullptr)
             return std::unexpected(empty_message());
-        auto prepared = prepare_outgoing(connection._impl->connection, request._impl->message, connection._auto_start);
+        auto prepared = prepare_outgoing(connection._impl->connection,
+                                         request._impl->message,
+                                         request._impl->abandoned,
+                                         connection._auto_start);
         SIHD_UNEXPECTED_RETURN(prepared);
         ::DBusPendingCall *pending = nullptr;
         if (!dbus_connection_send_with_reply(connection._impl->connection,
                                              request._impl->message,
                                              &pending,
-                                             timeout.milliseconds_int()))
+                                             reply_timeout(timeout)))
             return std::unexpected(Error(out_of_memory, "could not send dbus message"));
         if (pending == nullptr)
             return std::unexpected(Error(closed, "dbus connection lost"));
@@ -310,7 +325,10 @@ Result<void> Message::send(Connection & connection) const
         return std::unexpected(connection_not_open());
     if (_impl == nullptr)
         return std::unexpected(empty_message());
-    auto prepared = prepare_outgoing(connection._impl->connection, _impl->message, connection._auto_start);
+    auto prepared = prepare_outgoing(connection._impl->connection,
+                                     _impl->message,
+                                     _impl->abandoned,
+                                     connection._auto_start);
     SIHD_UNEXPECTED_RETURN(prepared);
     if (!dbus_connection_send(connection._impl->connection, _impl->message, nullptr))
         return std::unexpected(Error(out_of_memory, "could not send dbus message"));
@@ -333,8 +351,16 @@ Result<bool> Message::receive(Connection & connection, Duration timeout)
         dbus_connection_read_write(impl->connection, 0);
         if (::DBusMessage *message = dbus_connection_pop_message(impl->connection))
         {
-            *this = Impl::wrap(message);
-            return true;
+            if (impl->accepts(message))
+            {
+                *this = Impl::wrap(message);
+                return true;
+            }
+            dbus_message_unref(message);
+            // a zero timeout still drains what is queued behind a dropped signal
+            if (timeout > Duration(0) && clock.now() >= deadline)
+                return false;
+            continue;
         }
         if (!dbus_connection_get_is_connected(impl->connection))
             return std::unexpected(Error(closed, "dbus connection lost"));

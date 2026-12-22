@@ -16,6 +16,7 @@
 #include <sihd/util/Defer.hpp>
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/Stopwatch.hpp>
+#include <sihd/util/Synchronizer.hpp>
 #include <sihd/util/Worker.hpp>
 #include <sihd/util/build.hpp>
 #include <sihd/util/time.hpp>
@@ -778,9 +779,9 @@ TEST_F(TestProcess, test_process_bad_cmd)
     EXPECT_TRUE(proc.reset());
     proc.set_force_fork(true);
 
-    // with fork you cannot know at the fork time if the binary is found or not
-    EXPECT_TRUE(proc.execute());
-    EXPECT_TRUE(proc.wait_any().value_or(false));
+    // the forked child reports its failed exec
+    EXPECT_FALSE(proc.execute().has_value());
+    EXPECT_FALSE(proc.wait_any().value_or(true));
     EXPECT_EQ((int)proc.return_code(), 255);
 #endif
 }
@@ -1053,6 +1054,147 @@ TEST_F(TestProcess, test_process_chroot_starts_at_the_jail_root)
             return 2;
         return static_cast<int>(proc.return_code());
     });
+}
+
+TEST_F(TestProcess, test_process_keeps_the_caller_descriptors_open)
+{
+    const std::string input_path = fs::combine(_tmp_dir.path(), "caller_in.txt");
+    const std::string output_path = fs::combine(_tmp_dir.path(), "caller_out.txt");
+    ASSERT_TRUE(fs::write(input_path, "data").has_value());
+    const int input_fd = ::open(input_path.c_str(), O_RDONLY | O_CLOEXEC);
+    ASSERT_GE(input_fd, 0);
+    const int output_fd = ::open(output_path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+    ASSERT_GE(output_fd, 0);
+    Process proc({"cat"});
+    proc.stdin_from(input_fd);
+    proc.stdout_to(output_fd);
+
+    ASSERT_TRUE(proc.execute());
+    ASSERT_TRUE(proc.wait_exit().value_or(false));
+    const bool input_open = fcntl(input_fd, F_GETFD) != -1;
+    const bool output_open = fcntl(output_fd, F_GETFD) != -1;
+    ::close(input_fd);
+    ::close(output_fd);
+
+    EXPECT_TRUE(input_open);
+    EXPECT_TRUE(output_open);
+}
+
+TEST_F(TestProcess, test_process_stdout_to_stderr_keeps_the_child_stderr)
+{
+    for (const bool force_fork : {false, true})
+    {
+        const std::string path = fs::combine(_tmp_dir.path(), fmt::format("to_stderr_{}.txt", force_fork));
+        Process outer([&path, force_fork]() -> int {
+            const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+            if (fd < 0 || dup2(fd, STDERR_FILENO) < 0)
+                return 1;
+            Process inner({"sh", "-c", "echo out; echo err >&2"});
+            inner.set_force_fork(force_fork);
+            inner.stdout_to(STDERR_FILENO);
+            if (!inner.execute() || !inner.wait_exit().value_or(false))
+                return 2;
+            return 0;
+        });
+        outer.set_force_fork(true);
+        ASSERT_TRUE(outer.execute());
+        ASSERT_TRUE(outer.wait_exit().value_or(false));
+
+        EXPECT_EQ((int)outer.return_code(), 0);
+        EXPECT_EQ(fs::read_all(path).value_or(""), "out\nerr\n") << "force_fork=" << force_fork;
+    }
+}
+
+TEST_F(TestProcess, test_process_function_child_holds_no_pipe_of_another_process)
+{
+    std::array<int, 2> release {-1, -1};
+    ASSERT_TRUE(make_fd_pair(release));
+    std::string output;
+    Process reader({"cat"});
+    reader.stdin_from("");
+    reader.stdout_to(output);
+    ASSERT_TRUE(reader.execute());
+    Process holder([&release]() -> int {
+        char byte = 0;
+        return read_fd(release[0], &byte, 1) == 1 ? 0 : 1;
+    });
+    ASSERT_TRUE(holder.execute());
+
+    reader.stdin_close();
+    const bool reached_end = reader.read_pipes(2000);
+
+    EXPECT_EQ(write_fd(release[1], "x", 1), 1);
+    EXPECT_TRUE(holder.wait_exit().value_or(false));
+    EXPECT_EQ((int)holder.return_code(), 0);
+    reader.terminate();
+    close_fd(release[0]);
+    close_fd(release[1]);
+    EXPECT_TRUE(reached_end);
+}
+
+TEST_F(TestProcess, test_process_function_child_keeps_the_caller_pipes)
+{
+    if constexpr (build::is_windows)
+        GTEST_SKIP() << "no fork";
+    std::array<int, 2> request {-1, -1};
+    std::array<int, 2> answer {-1, -1};
+    ASSERT_TRUE(make_fd_pair(request));
+    ASSERT_TRUE(make_fd_pair(answer));
+    Process child([&request, &answer]() -> int {
+        char byte = 0;
+        if (read_fd(request[0], &byte, 1) != 1)
+            return 1;
+        return write_fd(answer[1], &byte, 1) == 1 ? 0 : 2;
+    });
+
+    ASSERT_EQ(write_fd(request[1], "x", 1), 1);
+    ASSERT_TRUE(child.execute());
+    ASSERT_TRUE(child.wait_exit().value_or(false));
+    ASSERT_EQ((int)child.return_code(), 0);
+    char answered = 0;
+    const auto received = read_fd(answer[0], &answered, 1);
+    for (const int fd : {request[0], request[1], answer[0], answer[1]})
+        close_fd(fd);
+
+    EXPECT_EQ(received, 1);
+    EXPECT_EQ(answered, 'x');
+}
+
+TEST_F(TestProcess, test_process_kill_while_another_thread_reaps)
+{
+    Process proc({helper_path(), "sleep", "0"});
+    ASSERT_TRUE(proc.execute());
+    Synchronizer start_line(2);
+
+    std::jthread prober([&proc, &start_line] {
+        (void)start_line.sync(std::chrono::seconds(5));
+        while (proc.kill(0).has_value())
+            ;
+    });
+    (void)start_line.sync(std::chrono::seconds(5));
+    const bool exited = proc.wait_exit().value_or(false);
+    prober.join();
+
+    EXPECT_TRUE(exited);
+    EXPECT_EQ(proc.pid(), -1);
+}
+
+TEST_F(TestProcess, test_process_forked_exec_failure_is_reported)
+{
+    if (os::is_run_by_valgrind() || os::is_run_by_qemu())
+        GTEST_SKIP() << "exec failure is not reported by posix_spawn";
+    Process spawned {"sihd_no_such_binary"};
+    Process forked {"sihd_no_such_binary"};
+    forked.set_force_fork(true);
+
+    const auto spawn_result = spawned.execute();
+    const auto fork_result = forked.execute();
+    if (fork_result.has_value())
+        (void)forked.wait_exit();
+
+    ASSERT_FALSE(spawn_result.has_value());
+    ASSERT_FALSE(fork_result.has_value());
+    EXPECT_EQ(fork_result.error().code, spawn_result.error().code);
 }
 
 TEST_F(TestProcess, test_process_failed_execute_closes_its_pipes)

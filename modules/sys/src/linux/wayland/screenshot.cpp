@@ -140,13 +140,15 @@ class Capture
 
         void create_shm_buffer()
         {
-            const size_t map_size = static_cast<size_t>(stride) * height;
-            if (width == 0 || height == 0 || stride < static_cast<size_t>(width) * 4
-                || map_size > static_cast<size_t>(std::numeric_limits<int32_t>::max()))
+            // 64 bits: a 32 bit size_t wraps on the compositor's values
+            const uint64_t wanted_size = static_cast<uint64_t>(stride) * height;
+            if (width == 0 || height == 0 || stride < static_cast<uint64_t>(width) * 4
+                || wanted_size > static_cast<uint64_t>(std::numeric_limits<int32_t>::max()))
             {
                 _broken = true;
                 return;
             }
+            const size_t map_size = static_cast<size_t>(wanted_size);
             _fd = memfd_create("sihd-screenshot", MFD_CLOEXEC);
             if (_fd < 0 || ftruncate(_fd, static_cast<off_t>(map_size)) != 0)
             {
