@@ -14,6 +14,9 @@ on:
       - '**.md'
       - 'tmp/**'
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -28,14 +31,14 @@ jobs:
       # upstream main made the binary cache restore nothing. Same commit in ci-nightly.yml
       VCPKG_COMMIT: e5b8334524e0db40b23cd27094c0501812908b0f
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: recursive
 
       # full history: the builtin-baseline declared in app.py sits months behind main
       # and a shallow clone cannot resolve it (vcpkg on-demand fetch fails when shallow)
       - name: Checkout vcpkg (pinned)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: microsoft/vcpkg
           ref: ${{ env.VCPKG_COMMIT }}
@@ -48,7 +51,7 @@ jobs:
           mkdir -p .vcpkg/archives
 
       - name: Cache vcpkg binary archives (x64-linux)
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .vcpkg/archives
           key: vcpkg-x64-linux-${{ env.VCPKG_COMMIT }}-${{ hashFiles('app.py', 'site_scons/addon/extlibs.py', 'site_scons/addon/vcpkg/**', 'site_scons/sbt/vcpkg/**') }}
@@ -99,7 +102,7 @@ jobs:
       # save even on failure: cold-cache iterations keep their partial progress
       - name: Save vcpkg binary archives
         if: always()
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .vcpkg/archives
           key: vcpkg-x64-linux-${{ env.VCPKG_COMMIT }}-${{ hashFiles('app.py', 'site_scons/addon/extlibs.py', 'site_scons/addon/vcpkg/**', 'site_scons/sbt/vcpkg/**') }}

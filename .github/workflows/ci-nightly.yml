@@ -2,17 +2,21 @@ name: ci-nightly
 
 # Full matrix, all cross-compiled from Ubuntu runners (no Windows/macOS runners:
 # free minutes are identical but this keeps costs at 1x if the repo ever goes private).
+# The static arm64 and mingw entries run their tests under qemu-user and wine.
 # Each matrix entry has its own vcpkg binary-cache entry, keyed by triplet:
 # a dependency bump only rewrites that triplet's cache, not the whole blob.
 # Static is a first-class axis: every platform with a static vcpkg triplet
 # (arm-linux, riscv64-linux, x64-mingw-static) gets its own entry. asan is on
-# the one job that runs tests — the dep step stays sanitizer-agnostic (asan is
+# the one job that runs tests natively — the dep step stays sanitizer-agnostic (asan is
 # not part of build_path), and mingw/NDK/Emscripten reject sanitizers outright.
 
 on:
   schedule:
     - cron: '0 3 * * *' # daily, UTC
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}
@@ -54,8 +58,8 @@ jobs:
           # same module set as scripts/test/test.sh's fuzz target; asan and ubsan are the
           # flags make fuzztest sets, the build step shares its build dir
           - id: x64-linux-fuzz
-            dep-args: fuzz=1 m=json,util,sys,core,csv,zip,zlib,net,wifi,curl,http,crypto,pcap
-            make-args: fuzz=1 asan=1 ubsan=1 m=json,util,sys,core,csv,zip,zlib,net,wifi,curl,http,crypto,pcap
+            dep-args: fuzz=1 m=json,util,sys,core,csv,zip,zlib,net,wifi,curl,http,ssh,crypto,pcap
+            make-args: fuzz=1 asan=1 ubsan=1 m=json,util,sys,core,csv,zip,zlib,net,wifi,curl,http,ssh,crypto,pcap
             apt: libudev-dev libusb-1.0-0-dev libpcap-dev autoconf autoconf-archive automake libtool libltdl-dev
             clang-llvm: true
             fuzz: true
@@ -82,10 +86,12 @@ jobs:
             apt: libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libxtst-dev libwayland-dev libgl1-mesa-dev libglew-dev libudev-dev libusb-1.0-0-dev libpcap-dev autoconf autoconf-archive automake libtool libltdl-dev gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
             gcc14: aarch64-linux-gnu
           - id: arm64-linux-static
-            dep-args: machine=aarch64 static=1 demo=1
+            dep-args: machine=aarch64 static=1 test=1 demo=1
             make-args: machine=aarch64 static=1 demo=1
-            apt: libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libxtst-dev libwayland-dev libgl1-mesa-dev libglew-dev libudev-dev libusb-1.0-0-dev libpcap-dev autoconf autoconf-archive automake libtool libltdl-dev gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+            apt: libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libxtst-dev libwayland-dev libgl1-mesa-dev libglew-dev libudev-dev libusb-1.0-0-dev libpcap-dev autoconf autoconf-archive automake libtool libltdl-dev gcc-aarch64-linux-gnu g++-aarch64-linux-gnu qemu-user qemu-user-static
             gcc14: aarch64-linux-gnu
+            # same module set as scripts/test/test.sh
+            emulated-itest: m=json,util,sys,core,csv,zip,zlib,crypto,net,wifi,curl,http,ssh,pcap,usb,bt,tui
           - id: riscv64-linux
             dep-args: machine=riscv64 demo=1
             make-args: machine=riscv64 demo=1
@@ -105,11 +111,12 @@ jobs:
           # static mingw: every transitive dep must be explicit (app.py
           # windows-static-libs), unlike the dynamic triplet
           - id: x64-mingw-static
-            dep-args: platform=windows static=1 demo=1
+            dep-args: platform=windows static=1 test=1 demo=1
             make-args: platform=windows static=1 demo=1
-            apt: libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libgl1-mesa-dev libglew-dev libudev-dev libusb-1.0-0-dev libpcap-dev autoconf autoconf-archive automake libtool libltdl-dev
+            apt: libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libgl1-mesa-dev libglew-dev libudev-dev libusb-1.0-0-dev libpcap-dev autoconf autoconf-archive automake libtool libltdl-dev wine wine64
             env: 'py=0'
             llvm-mingw: true
+            emulated-itest: m=json,util,sys,core,csv,zip,zlib,crypto,net,wifi,curl,http,ssh,pcap,usb,bt,tui
           - id: wasm32-emscripten
             dep-args: compiler=em m=util,sys,core,csv,zip,zlib,net demo=1
             make-args: compiler=em m=util,sys,core,csv,zip,zlib,net demo=1
@@ -124,14 +131,14 @@ jobs:
             experimental: true # first runs tell if the hosted NDK/gradle setup is enough
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           submodules: recursive
 
       # full history: the builtin-baseline declared in app.py sits months behind main
       # and a shallow clone cannot resolve it (vcpkg on-demand fetch fails when shallow)
       - name: Checkout vcpkg (pinned)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: microsoft/vcpkg
           ref: ${{ env.VCPKG_COMMIT }}
@@ -144,7 +151,7 @@ jobs:
           mkdir -p .vcpkg/archives
 
       - name: Cache vcpkg binary archives (${{ matrix.id }})
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: .vcpkg/archives
           key: vcpkg-${{ matrix.id }}-${{ env.VCPKG_COMMIT }}-${{ hashFiles('app.py', 'site_scons/addon/extlibs.py', 'site_scons/addon/vcpkg/**', 'site_scons/sbt/vcpkg/**') }}
@@ -180,6 +187,7 @@ jobs:
         if: matrix.llvm-mingw
         run: |
           curl -fsSL https://github.com/mstorsjo/llvm-mingw/releases/download/20261006/llvm-mingw-20261006-ucrt-ubuntu-22.04-x86_64.tar.xz -o /tmp/llvm-mingw.tar.xz
+          echo "5f9c6ed95b2d4bdb2869a488c5fd5857fbdabcf288a0aa3eb1da43f6a08d8ab4  /tmp/llvm-mingw.tar.xz" | sha256sum --check
           sudo mkdir -p /opt/llvm-mingw
           sudo tar -xJf /tmp/llvm-mingw.tar.xz --strip-components=1 -C /opt/llvm-mingw
           echo /opt/llvm-mingw/bin >> "$GITHUB_PATH"
@@ -187,7 +195,9 @@ jobs:
       - name: Install clang (llvm.org)
         if: matrix.clang-llvm
         run: |
-          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt-llvm.org.asc >/dev/null
+          wget -qO /tmp/llvm.asc https://apt.llvm.org/llvm-snapshot.gpg.key
+          gpg --show-keys --with-colons /tmp/llvm.asc | grep '^fpr' | cut -d: -f10 | head -1 | grep -qx 6084F3CF814B57C1CF12EFD515CF4D18AF4F7421
+          sudo cp /tmp/llvm.asc /etc/apt/trusted.gpg.d/apt-llvm.org.asc
           echo "deb https://apt.llvm.org/noble/ llvm-toolchain-noble-19 main" | sudo tee /etc/apt/sources.list.d/llvm19.list
           sudo apt-get update -qq
           sudo apt-get install -y clang-19 libclang-rt-19-dev libfuzzer-19-dev
@@ -196,9 +206,8 @@ jobs:
       - name: Install zig
         if: matrix.zig
         run: |
-          URL=$(curl -s https://ziglang.org/download/index.json | python3 -c "import json,sys; d=json.load(sys.stdin); print(next(d[v]['x86_64-linux']['tarball'] for v in d if v != 'master'))")
-          echo "zig tarball: $URL"
-          curl -fsSL "$URL" -o /tmp/zig.tar.xz
+          curl -fsSL https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz -o /tmp/zig.tar.xz
+          echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  /tmp/zig.tar.xz" | sha256sum --check
           sudo tar -xJf /tmp/zig.tar.xz -C /usr/local
           echo "/usr/local/$(tar -tf /tmp/zig.tar.xz | head -1 | cut -d/ -f1)" >> "$GITHUB_PATH"
 
@@ -212,9 +221,9 @@ jobs:
 
       - name: Setup emsdk
         if: matrix.emsdk
-        uses: mymindstorm/setup-emsdk@v14
+        uses: mymindstorm/setup-emsdk@6ab9eb1bda2574c4ddb79809fc9247783eaf9021 # v14
         with:
-          version: latest
+          version: 6.0.13
           actions-cache-folder: emsdk-cache
 
       - name: Resolve Android NDK
@@ -241,10 +250,16 @@ jobs:
         env:
           TEST_FILTER_FLAG: --gtest_filter=*-*test_icmp_ipv6*
 
+      - name: Run tests (wine or qemu, non-interactive)
+        if: matrix.emulated-itest
+        run: make itest ${{ matrix.make-args }} lua=0 py=0 ${{ matrix.emulated-itest }}
+        env:
+          TEST_FILTER_FLAG: --gtest_filter=*-*test_icmp_ipv6*
+
       # each night resumes from the corpus of the last green night instead of the seeds
       - name: Restore fuzz corpus
         if: matrix.fuzz
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: build/last/fuzz/work/*/corpus
           key: fuzz-corpus-${{ github.run_id }}
@@ -256,7 +271,7 @@ jobs:
 
       - name: Upload fuzz crashes
         if: matrix.fuzz && failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: fuzz-crashes
           path: |

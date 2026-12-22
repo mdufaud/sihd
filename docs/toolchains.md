@@ -28,7 +28,7 @@ scripts/setup/toolchains.sh                                   # every target
 scripts/setup/toolchains.sh --prefix ~/apt/toolchains aarch64 qemu android
 ```
 
-The default prefix is `$SIHD_TOOLCHAINS`, or `~/.local/share/sihd-toolchains` when it is unset. Targets are `aarch64 arm32 riscv64 riscv32 musl windows web qemu android`. Downloads are kept in `<prefix>/downloads`, so a second run only fetches what is missing.
+The default prefix is `$SIHD_TOOLCHAINS`, or `~/.local/share/sihd-toolchains` when it is unset. Targets are `aarch64 arm32 riscv64 riscv32 musl windows web qemu android`. Downloads are kept in `<prefix>/downloads`, so a second run only fetches what is missing. Every archive is checked before it is extracted: a sha256 written in the script for the vendor archives, the signature for the Arch packages. A file that fails is removed and the script stops.
 
 | Target | Source | Version |
 |--------|--------|---------|
@@ -38,7 +38,7 @@ The default prefix is `$SIHD_TOOLCHAINS`, or `~/.local/share/sihd-toolchains` wh
 | windows | Arch `mingw-w64-gcc` package, extracted | gcc 16.2 |
 | qemu | Arch `qemu-user-static` package, extracted | 11.1 |
 | web | [emsdk](https://github.com/emscripten-core/emsdk) | emscripten 6.0.13, with node |
-| android | Temurin JDK 17, Gradle 9.8.1, Android command line tools | NDK r28 |
+| android | Temurin JDK 17.0.21.1, Gradle 9.8.1, Android command line tools | NDK r28 |
 
 The toolchains ship under their own prefixes (`aarch64-none-linux-gnu-`, `riscv64-unknown-linux-gnu-`, `x86_64-buildroot-linux-musl-`); `<prefix>/bin` links them under the names sbt looks for.
 
