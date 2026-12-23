@@ -79,7 +79,8 @@ Result<void> PcapWriter::open(ZStringView path, int datalink)
 
 Result<void> PcapWriter::open(ZStringView path)
 {
-    this->close();
+    if (!this->close())
+        SIHD_LOG(error, "PcapWriter: the previous capture file is incomplete, a write failed");
     _impl_ptr->pcap_ptr = pcap_open_dead(_linktype, _snaplen);
     if (_impl_ptr->pcap_ptr == nullptr)
         return std::unexpected(Error(ErrorCode::io_error, "can not open fake pcap for writing"));
