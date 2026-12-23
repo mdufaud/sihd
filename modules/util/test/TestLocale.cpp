@@ -63,16 +63,17 @@ TEST_F(TestLocale, test_locale_create_throws_on_invalid)
 
 TEST_F(TestLocale, test_locale_create_with_name)
 {
+    std::locale loc;
     try
     {
-        auto loc = locale::create_locale("en_US.UTF-8");
-        SUCCEED();
+        loc = locale::create_locale("en_US.UTF-8");
     }
     catch (const std::runtime_error &)
     {
-        // Locale not available on this system - acceptable
-        SUCCEED();
+        GTEST_SKIP() << "locale en_US.UTF-8 is not available on this system";
     }
+
+    EXPECT_EQ(loc.name(), locale::normalize_locale_name("en_US.UTF-8"));
 }
 
 } // namespace test

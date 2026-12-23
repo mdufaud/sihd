@@ -4,6 +4,7 @@
 
 #if !defined(__SIHD_WINDOWS__)
 # include <fcntl.h>
+# include <sys/stat.h>
 #endif
 
 #include <sihd/sys/File.hpp>
@@ -486,6 +487,31 @@ TEST_F(TestFile, test_file_open_tmp)
     std::string content;
     ASSERT_TRUE(file.read(content, 10).has_value());
     EXPECT_EQ(content, "tmp");
+}
+
+TEST_F(TestFile, test_file_temporary_files_are_private)
+{
+#if defined(__SIHD_WINDOWS__)
+    GTEST_SKIP() << "posix modes";
+#else
+    TmpDir tmp_dir;
+    ASSERT_TRUE(tmp_dir);
+    File named;
+    File unnamed;
+    const mode_t previous_mask = ::umask(0);
+    const auto named_opened = named.open_tmp(fs::combine(tmp_dir.path(), "tmp_"), true);
+    const auto unnamed_opened = unnamed.open_tmpfile();
+    ::umask(previous_mask);
+    ASSERT_TRUE(named_opened.has_value());
+    ASSERT_TRUE(unnamed_opened.has_value());
+
+    struct stat named_stat;
+    struct stat unnamed_stat;
+    ASSERT_EQ(::fstat(named.fd(), &named_stat), 0);
+    ASSERT_EQ(::fstat(unnamed.fd(), &unnamed_stat), 0);
+    EXPECT_EQ(named_stat.st_mode & 07777, 0600u);
+    EXPECT_EQ(unnamed_stat.st_mode & 07777, 0600u);
+#endif
 }
 
 TEST_F(TestFile, test_file_read_to_string)

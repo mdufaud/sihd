@@ -655,7 +655,7 @@ TEST_F(TestHttpServer, test_streamed_body_is_bounded_by_default)
     RawHttpClient client;
     ASSERT_TRUE(client.connect());
 
-    ASSERT_TRUE(client.send("POST /api/upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1099511627776\r\n\r\n"));
+    ASSERT_TRUE(client.send("POST /api/upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2147483648\r\n\r\n"));
 
     auto resp = client.read_response();
     ASSERT_TRUE(resp.has_value());

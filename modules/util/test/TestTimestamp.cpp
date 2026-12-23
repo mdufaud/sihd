@@ -149,7 +149,7 @@ TEST_F(TestTimestamp, test_timestamp)
     EXPECT_EQ(timestamp, time::seconds(2));
 
     EXPECT_EQ(timestamp, Timestamp(timestamp));
-    EXPECT_EQ(timestamp, timestamp);
+    EXPECT_NE(timestamp, Timestamp(timestamp + 1));
     EXPECT_EQ(timestamp, timestamp.get());
     EXPECT_LE(timestamp, Timestamp(timestamp + 1));
     EXPECT_LE(timestamp, timestamp + 1);

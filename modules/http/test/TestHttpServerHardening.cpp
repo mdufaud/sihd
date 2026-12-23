@@ -363,6 +363,32 @@ TEST_F(TestHttpServerHardening, test_routing_path_is_decoded_once)
     EXPECT_EQ(double_encoded->status(), HttpStatus::NotFound);
 }
 
+TEST_F(TestHttpServerHardening, test_slow_client_does_not_block_another_one_and_is_cut)
+{
+    ServerScope scope;
+    scope.server._webservice->set_entry_point("ping", [](const HttpRequest &, HttpResponse & resp) {
+        resp.set_plain_content("pong");
+    });
+    scope.start();
+    constexpr std::string_view head = "GET /api/ping HTTP/1.1\r\nHost: localhost\r\n";
+
+    RawHttpClient slow;
+    ASSERT_TRUE(slow.connect());
+    // one byte per segment, the empty line ending the headers never comes
+    for (const char & byte : head)
+        ASSERT_TRUE(slow.send(std::string_view(&byte, 1)));
+
+    RawHttpClient other;
+    ASSERT_TRUE(other.connect());
+    ASSERT_TRUE(other.send(std::string(head) + "\r\n"));
+    auto pong = other.read_response();
+    ASSERT_TRUE(pong.has_value());
+    EXPECT_EQ(pong->content().cpp_str(), "pong");
+
+    // libwebsockets drops a connection holding incomplete headers after some seconds
+    EXPECT_FALSE(slow.still_open_after(40000));
+}
+
 TEST_F(TestHttpServerHardening, test_announced_body_is_not_allocated_up_front)
 {
     if constexpr (build::is_run_with_sanitizer)

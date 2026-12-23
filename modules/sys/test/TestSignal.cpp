@@ -214,31 +214,21 @@ TEST_F(TestSignal, test_signal_watcher_catches_a_signal_taken_by_an_older_thread
 
 TEST_F(TestSignal, test_signal_watcher_stops_from_its_own_callback)
 {
-    if constexpr (build::is_emscripten)
-        GTEST_SKIP() << "emscripten has no fork";
-    if (os::is_run_by_valgrind())
-        GTEST_SKIP() << "fork under valgrind";
-    if constexpr (build::is_run_with_tsan)
-        GTEST_SKIP() << "tsan never delivers a signal raised in a forked child";
-    GTEST_FLAG_SET(death_test_style, "fast");
+    Synchronizer stopped(2);
+    SigWatcher watcher("stop-in-callback-test");
+    Handler<SigWatcher *> handler([&stopped](SigWatcher *self) {
+        self->stop();
+        (void)stopped.sync(std::chrono::seconds(5));
+    });
+    watcher.add_observer(&handler);
+    ASSERT_TRUE(watcher.add_signal(sig_term));
+    ASSERT_TRUE(watcher.set_polling_frequency(100));
+    ASSERT_TRUE(watcher.start());
 
-    EXPECT_EXIT(
-        {
-            alarm(10);
-            Synchronizer stopped(2);
-            SigWatcher watcher("stop-in-callback-test");
-            Handler<SigWatcher *> handler([&stopped](SigWatcher *self) {
-                self->stop();
-                (void)stopped.sync(std::chrono::seconds(5));
-            });
-            watcher.add_observer(&handler);
-            const bool started = watcher.add_signal(sig_term) && watcher.set_polling_frequency(100) && watcher.start();
-            kill(getpid(), sig_term);
-            const bool returned = stopped.sync(std::chrono::seconds(5));
-            std::_Exit(started && returned && !watcher.is_running() ? 0 : 1);
-        },
-        ::testing::ExitedWithCode(0),
-        "");
+    send_self(sig_term);
+
+    EXPECT_TRUE(stopped.sync(std::chrono::seconds(5)));
+    EXPECT_FALSE(watcher.is_running());
 }
 #endif
 

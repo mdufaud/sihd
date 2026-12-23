@@ -1,8 +1,12 @@
 #include <gtest/gtest.h>
 
+#include <sihd/sys/Process.hpp>
+#include <sihd/sys/os.hpp>
 #include <sihd/sys/user.hpp>
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/build.hpp>
+
+#include "test_helper.hpp"
 
 namespace test
 {
@@ -186,6 +190,26 @@ TEST_F(TestUser, test_user_drop_privileges_denied)
 
     EXPECT_EQ(user::effective_user(), before_user);
     EXPECT_EQ(user::effective_group(), before_group);
+}
+
+TEST_F(TestUser, test_user_drop_privileges_is_complete_and_final)
+{
+    if constexpr (!user::can_drop_privileges || build::is_android)
+        GTEST_SKIP() << "no uid range to map on this platform";
+    if (!os::exists_in_path("unshare"))
+        GTEST_SKIP() << "no unshare";
+
+    // a child process in its own user namespace: it starts as a root owning a range of ids
+    std::string output;
+    Process proc({"unshare", "--map-auto", "--map-root-user", "--", helper_path(), "drop-privileges"});
+    proc.stdout_to(output).stderr_close();
+    ASSERT_TRUE(proc.execute().has_value());
+    ASSERT_TRUE(proc.wait_exit().value_or(false));
+    proc.terminate();
+    if (output.empty())
+        GTEST_SKIP() << "not exercised: cannot map a uid range, needs newuidmap, /etc/subuid and new privileges";
+
+    EXPECT_EQ(output, "uid=65534,65534,65534 gid=65533,65533,65533 groups=65533\nregained=0,0,0\n");
 }
 
 #endif

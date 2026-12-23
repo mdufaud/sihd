@@ -175,6 +175,41 @@ int do_impersonate_groups()
     printf("after=%s\n", supplementary_groups().c_str());
     return 0;
 }
+
+int do_drop_privileges()
+{
+    const std::array<gid_t, 2> caller_groups {1, 2};
+    if (setgroups(caller_groups.size(), caller_groups.data()) != 0)
+        return 1;
+    auto dropped = sihd::sys::user::drop_privileges(sihd::sys::user::UserId::from_native(65534),
+                                                    sihd::sys::user::GroupId::from_native(65533));
+    if (!dropped)
+    {
+        printf("refused: %s\n", dropped.error().message.c_str());
+        return 1;
+    }
+    uid_t real_uid = 0;
+    uid_t effective_uid = 0;
+    uid_t saved_uid = 0;
+    gid_t real_gid = 0;
+    gid_t effective_gid = 0;
+    gid_t saved_gid = 0;
+    if (getresuid(&real_uid, &effective_uid, &saved_uid) != 0 || getresgid(&real_gid, &effective_gid, &saved_gid) != 0)
+        return 1;
+    printf("uid=%u,%u,%u gid=%u,%u,%u groups=%s\n",
+           real_uid,
+           effective_uid,
+           saved_uid,
+           real_gid,
+           effective_gid,
+           saved_gid,
+           supplementary_groups().c_str());
+    const bool regained_uid = setuid(0) == 0 || seteuid(0) == 0;
+    const bool regained_gid = setgid(0) == 0 || setegid(0) == 0;
+    const bool regained_groups = setgroups(caller_groups.size(), caller_groups.data()) == 0;
+    printf("regained=%d,%d,%d\n", regained_uid, regained_gid, regained_groups);
+    return 0;
+}
 #endif
 
 int do_daemonize(const char *pid_file, const char *working_dir, const char *seconds)
@@ -519,6 +554,8 @@ int main(int argc, char **argv)
 #if defined(__SIHD_LINUX__) && !defined(__SIHD_EMSCRIPTEN__)
     if (argc >= 2 && strcmp(argv[1], "impersonate-groups") == 0)
         return do_impersonate_groups();
+    if (argc >= 2 && strcmp(argv[1], "drop-privileges") == 0)
+        return do_drop_privileges();
 #endif
     if (argc >= 5 && strcmp(argv[1], "daemonize") == 0)
         return do_daemonize(argv[2], argv[3], argv[4]);

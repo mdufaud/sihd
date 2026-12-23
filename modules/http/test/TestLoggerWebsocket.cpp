@@ -152,9 +152,11 @@ TEST_F(TestLoggerWebsocket, test_loggerwebsocket_full_queue_warns_once)
     SimpleWsClient client;
     connect(client, 3003, "bounded");
 
+    // more than the socket buffers hold: the client reads nothing
+    const std::string burst(64 * 1024, 'x');
     testing::internal::CaptureStderr();
     for (int i = 0; i < 200; ++i)
-        bounded.log(LogInfo("test::ws", LogLevel::info), "burst");
+        bounded.log(LogInfo("test::ws", LogLevel::info), burst);
     const std::string warned = testing::internal::GetCapturedStderr();
 
     EXPECT_EQ(warned, "bounded: a 'bounded' connection queue is full, dropping messages\n");

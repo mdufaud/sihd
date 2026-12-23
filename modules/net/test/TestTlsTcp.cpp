@@ -38,6 +38,7 @@
 
 #include <openssl/err.h>
 #include <openssl/ssl.h>
+#include <openssl/x509.h>
 
 namespace test
 {
@@ -506,6 +507,36 @@ TEST_F(TestTlsTcp, tls_client_verifies_server_name)
     EXPECT_TRUE(run_handshake(_server_ctx, strict_client, "localhost").client_ok);
     EXPECT_FALSE(run_handshake(_server_ctx, strict_client, "wrong.example").client_ok);
     EXPECT_FALSE(run_handshake(_server_ctx, strict_client, "127.0.0.1").client_ok);
+}
+
+TEST_F(TestTlsTcp, tls_client_refuses_an_expired_server_certificate)
+{
+    sihd::sys::TmpDir tmp_dir;
+    ASSERT_TRUE(tmp_dir);
+    constexpr long day = 24 * 60 * 60;
+    // generate_self_signed() refuses a validity in the past: the dates are moved, then it is signed again
+    const auto handshake_with_validity = [this, &tmp_dir](long not_after) {
+        Certificate cert;
+        EXPECT_TRUE(cert.generate_self_signed(_key, "localhost").has_value());
+        X509 *x509 = static_cast<X509 *>(cert.native());
+        EXPECT_NE(X509_gmtime_adj(X509_getm_notBefore(x509), -2 * day), nullptr);
+        EXPECT_NE(X509_gmtime_adj(X509_getm_notAfter(x509), not_after), nullptr);
+        EXPECT_GT(X509_sign(x509, static_cast<EVP_PKEY *>(_key.native()), EVP_sha256()), 0);
+        const std::string ca_path = sihd::sys::fs::combine(tmp_dir.path(), "ca.pem");
+        EXPECT_TRUE(cert.save_pem(ca_path).has_value());
+
+        TlsContext server_ctx;
+        EXPECT_TRUE(server_ctx.init(true).has_value());
+        EXPECT_TRUE(server_ctx.set_certificate(cert).has_value());
+        EXPECT_TRUE(server_ctx.set_private_key(_key).has_value());
+        TlsContext strict_client;
+        EXPECT_TRUE(strict_client.init(false).has_value());
+        EXPECT_TRUE(strict_client.load_ca_cert(ca_path).has_value());
+        return run_handshake(server_ctx, strict_client, "localhost").client_ok;
+    };
+
+    EXPECT_TRUE(handshake_with_validity(day));
+    EXPECT_FALSE(handshake_with_validity(-day));
 }
 
 TEST_F(TestTlsTcp, tls_peer_certificates_return_verified_chain)

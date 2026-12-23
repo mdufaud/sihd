@@ -307,7 +307,13 @@ TEST_F(TestJson, test_json_get_or)
 
 TEST_F(TestJson, test_json_equality)
 {
+    // both constructors build the same null: what matters is what null differs from
     EXPECT_EQ(Json(), Json(nullptr));
+    EXPECT_NE(Json(), Json(false));
+    EXPECT_NE(Json(), Json(0));
+    EXPECT_NE(Json(), Json(""));
+    EXPECT_NE(Json(), Json(Json::Object {}));
+    EXPECT_NE(Json(), Json(Json::Array {}));
     EXPECT_EQ(Json(true), Json(true));
     EXPECT_EQ(Json(42), Json(42));
     EXPECT_EQ(Json("hello"), Json("hello"));

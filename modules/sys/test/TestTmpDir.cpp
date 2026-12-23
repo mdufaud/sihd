@@ -1,7 +1,14 @@
+#include <filesystem>
+
 #include <gtest/gtest.h>
 
 #include <sihd/sys/TmpDir.hpp>
 #include <sihd/sys/fs.hpp>
+#include <sihd/util/build.hpp>
+
+#if !defined(__SIHD_WINDOWS__)
+# include <sys/stat.h>
+#endif
 
 namespace test
 {
@@ -27,6 +34,19 @@ TEST_F(TestTmpDir, test_tmpdir_creates_and_destroys)
         saved_path = tmp.path();
     }
     EXPECT_FALSE(fs::exists(saved_path));
+}
+
+TEST_F(TestTmpDir, test_tmpdir_is_private)
+{
+#if defined(__SIHD_WINDOWS__)
+    GTEST_SKIP() << "posix modes";
+#else
+    const mode_t previous_mask = ::umask(0);
+    const TmpDir tmp;
+    ::umask(previous_mask);
+
+    EXPECT_EQ(std::filesystem::status(tmp.path()).permissions(), std::filesystem::perms::owner_all);
+#endif
 }
 
 TEST_F(TestTmpDir, test_tmpdir_operators)
