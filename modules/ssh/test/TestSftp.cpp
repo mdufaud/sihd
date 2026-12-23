@@ -839,6 +839,8 @@ TEST_F(TestSftp, test_sftp_ends_with_a_channel_closed_before_its_replies)
             SSH_FXP_READ,
             SftpPacketClient::str(handle) + SftpPacketClient::u64(0) + SftpPacketClient::u32(read_size)));
     }
+    // the server answers until the window of the client is full
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
     _client.reset();
 

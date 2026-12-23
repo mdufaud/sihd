@@ -255,11 +255,19 @@ struct SshSubsystemSftp::Impl
         size_t ready_packets = 0;
         // ssh_channel_is_eof stays false while the start of a cut packet is unread
         bool peer_finished = false;
+        // no more room for a reply can come
+        bool peer_closed = false;
         ssh_channel_callbacks_struct channel_callbacks {};
 
         static void on_peer_eof(ssh_session, ssh_channel, void *userdata)
         {
             static_cast<Impl *>(userdata)->peer_finished = true;
+        }
+
+        static void on_peer_close(ssh_session, ssh_channel, void *userdata)
+        {
+            static_cast<Impl *>(userdata)->peer_finished = true;
+            static_cast<Impl *>(userdata)->peer_closed = true;
         }
 
         bool do_init();
@@ -431,7 +439,11 @@ bool SshSubsystemSftp::forward_output()
         if (_impl_ptr->waiting_message != nullptr)
         {
             if (!_impl_ptr->has_room_for_reply(_impl_ptr->waiting_message.get()))
+            {
+                if (_impl_ptr->peer_closed)
+                    this->on_eof();
                 return false;
+            }
             _impl_ptr->handle_message(_impl_ptr->waiting_message.get());
             _impl_ptr->waiting_message.reset();
             continue;
@@ -536,7 +548,7 @@ bool SshSubsystemSftp::on_start(SshChannel *channel, bool has_pty, [[maybe_unuse
 
     _impl_ptr->channel_callbacks.userdata = _impl_ptr.get();
     _impl_ptr->channel_callbacks.channel_eof_function = Impl::on_peer_eof;
-    _impl_ptr->channel_callbacks.channel_close_function = Impl::on_peer_eof;
+    _impl_ptr->channel_callbacks.channel_close_function = Impl::on_peer_close;
     ssh_callbacks_init(&_impl_ptr->channel_callbacks);
     if (ssh_add_channel_callbacks(ssh_chan, &_impl_ptr->channel_callbacks) != SSH_OK)
     {
