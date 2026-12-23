@@ -685,7 +685,8 @@ struct SshServer::Impl
             data->server_callbacks
                 .channel_open_request_session_function = Guarded<callback_channel_open, nullptr>::call;
 
-            if (!authorized_keys.empty())
+            const ISshServerHandler *handler = server->server_handler();
+            if (!authorized_keys.empty() || (handler != nullptr && handler->announces_pubkey_auth()))
                 ssh_set_auth_methods(session, SSH_AUTH_METHOD_PASSWORD | SSH_AUTH_METHOD_PUBLICKEY);
             else
                 ssh_set_auth_methods(session, SSH_AUTH_METHOD_PASSWORD);

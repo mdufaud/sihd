@@ -60,6 +60,18 @@ class EofCountingFunction: public SshSubsystemFunction
         std::chrono::steady_clock::time_point _close_at;
 };
 
+std::string announced_auth_methods(int port)
+{
+    SshSession client;
+    if (!client.fast_connect({.user = "testuser",
+                              .host = "127.0.0.1",
+                              .port = port,
+                              .process_config = false,
+                              .accept_unknown_host = true}))
+        return "no connection";
+    return client.auth_methods().str();
+}
+
 } // namespace
 
 class TestSshServer: public ::testing::Test
@@ -218,6 +230,23 @@ TEST_F(TestSshServer, test_pubkey_auth_success)
 
     EXPECT_EQ(handler.counters().auth_pubkey_success, 1u);
     EXPECT_EQ(handler.counters().auth_pubkey_fail, 0u);
+}
+
+TEST_F(TestSshServer, test_pubkey_auth_is_announced_when_a_key_is_allowed)
+{
+    SshServerHelper password_only("test-ssh-server-password-only");
+    ASSERT_TRUE(password_only.start());
+    SshServerHelper with_key("test-ssh-server-with-key");
+    with_key.handler.add_allowed_pubkey("testuser", "key");
+    ASSERT_TRUE(with_key.start());
+    SshServerHelper with_callback("test-ssh-server-with-callback");
+    with_callback.handler.set_auth_pubkey_callback([](SshSession *, std::string_view, const SshKey &) { return true; });
+    ASSERT_TRUE(with_callback.start());
+
+    // openssh only sends a key to a server that announces public key authentication
+    EXPECT_EQ(announced_auth_methods(password_only.port), "password");
+    EXPECT_EQ(announced_auth_methods(with_key.port), "password,publickey");
+    EXPECT_EQ(announced_auth_methods(with_callback.port), "password,publickey");
 }
 
 TEST_F(TestSshServer, test_pubkey_auth_refuses_a_key_missing_from_authorized_keys)

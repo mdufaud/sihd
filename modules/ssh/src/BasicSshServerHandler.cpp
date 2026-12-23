@@ -457,6 +457,11 @@ ISshSubsystemHandler *BasicSshServerHandler::get_channel_handler(SshChannel *cha
     return it != _channel_index.end() ? it->second->handler.get() : nullptr;
 }
 
+bool BasicSshServerHandler::announces_pubkey_auth() const
+{
+    return !_allowed_pubkeys.empty() || _auth_pubkey_callback != nullptr;
+}
+
 bool BasicSshServerHandler::accepts_channel_data(SshChannel *channel) const
 {
     const ISshSubsystemHandler *handler = this->get_channel_handler(channel);

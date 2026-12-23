@@ -25,6 +25,8 @@ class ISshServerHandler
                                       std::string_view password) = 0;
         virtual bool
             on_auth_pubkey(SshServer *server, SshSession *session, std::string_view user, const SshKey & key) = 0;
+        // openssh only offers its keys once the server announces them, each refused one costs an attempt
+        virtual bool announces_pubkey_auth() const;
 
         virtual void on_session_opened(SshServer *server, SshSession *session) = 0;
         virtual void on_session_closed(SshServer *server, SshSession *session) = 0;

@@ -5,6 +5,11 @@ namespace sihd::ssh
 
 void ISshServerHandler::on_poll([[maybe_unused]] SshServer *server) {}
 
+bool ISshServerHandler::announces_pubkey_auth() const
+{
+    return false;
+}
+
 bool ISshServerHandler::accepts_channel_data([[maybe_unused]] SshChannel *channel) const
 {
     return true;

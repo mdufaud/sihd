@@ -571,6 +571,8 @@ std::string SshSession::AuthMethods::str() const
         str::append_sep(ret, "none");
     if (this->methods & SSH_AUTH_METHOD_PASSWORD)
         str::append_sep(ret, "password");
+    if (this->methods & SSH_AUTH_METHOD_PUBLICKEY)
+        str::append_sep(ret, "publickey");
     if (this->methods & SSH_AUTH_METHOD_HOSTBASED)
         str::append_sep(ret, "hostbased");
     if (this->methods & SSH_AUTH_METHOD_INTERACTIVE)

@@ -90,6 +90,8 @@ class BasicSshServerHandler: public ISshServerHandler
                               std::string_view password) override;
 
         bool on_auth_pubkey(SshServer *server, SshSession *session, std::string_view user, const SshKey & key) override;
+        // once a key is allowed or a pubkey callback is set
+        bool announces_pubkey_auth() const override;
 
         void on_session_opened(SshServer *server, SshSession *session) override;
         void on_session_closed(SshServer *server, SshSession *session) override;
