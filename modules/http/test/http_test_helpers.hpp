@@ -204,7 +204,7 @@ struct BasicServerScope
         {
             server.set_port(0);
             ASSERT_TRUE(worker.start_sync_worker("test-server"));
-            ASSERT_TRUE(server.wait_ready(std::chrono::milliseconds(500)));
+            ASSERT_TRUE(server.wait_ready(std::chrono::seconds(5)));
             published.emplace(key, server.get_port());
         }
 

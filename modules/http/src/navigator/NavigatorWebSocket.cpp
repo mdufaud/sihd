@@ -53,16 +53,12 @@ void Navigator::Impl::WsState::LwsContextFree::operator()(struct lws_context *co
 
 int Navigator::Impl::ws_lws_callback(struct lws *wsi,
                                      enum lws_callback_reasons reason,
-                                     void *user,
+                                     [[maybe_unused]] void *user,
                                      void *in,
                                      size_t len)
 {
-    Navigator::Impl *impl = static_cast<Navigator::Impl *>(user);
-    // this one comes with no session: only the context knows the navigator
-    if (reason == LWS_CALLBACK_EVENT_WAIT_CANCELLED)
-        impl = static_cast<Navigator::Impl *>(lws_context_user(lws_get_context(wsi)));
-    if (impl == nullptr)
-        return 0;
+    // user is the SSL_CTX while lws creates the context, and nothing when it wakes the service thread
+    auto *impl = static_cast<Navigator::Impl *>(lws_context_user(lws_get_context(wsi)));
 
     const std::thread::id previous_thread = impl->ws.callback_thread.exchange(std::this_thread::get_id());
     Defer restore_thread([impl, previous_thread] { impl->ws.callback_thread = previous_thread; });
@@ -364,7 +360,6 @@ Result<void> Navigator::Impl::ws_open_context(WsTarget && target)
     connect_info.host = ws.target.host.c_str();
     connect_info.origin = ws.target.host.c_str();
     connect_info.protocol = ws.target.protocol.c_str();
-    connect_info.userdata = this;
     connect_info.ietf_version_or_minus_one = -1;
     connect_info.ssl_connection = ws.target.ssl_flags;
 

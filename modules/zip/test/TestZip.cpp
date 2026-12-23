@@ -200,10 +200,11 @@ TEST_F(TestZip, test_unzip_counts_what_it_writes)
     const TmpDir tmp_dir;
     const std::string archive_path = fs::combine(tmp_dir.path(), "archive.zip");
     const std::string destination = fs::combine(tmp_dir.path(), "out");
+    const std::string content(96, 'x');
     {
         ZipFile archive(archive_path);
-        ASSERT_TRUE(archive.add_file("a.txt", std::string(96, 'x')).has_value());
-        ASSERT_TRUE(archive.add_file("b.txt", std::string(96, 'x')).has_value());
+        ASSERT_TRUE(archive.add_file("a.txt", content).has_value());
+        ASSERT_TRUE(archive.add_file("b.txt", content).has_value());
         ASSERT_TRUE(archive.close().has_value());
     }
     ASSERT_NO_FATAL_FAILURE(declare_empty_entries(archive_path));

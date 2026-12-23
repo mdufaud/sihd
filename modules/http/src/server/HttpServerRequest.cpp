@@ -176,7 +176,6 @@ int HttpServer::Impl::_lws_http_callback(struct lws *wsi,
             session->new_request();
             session->request_type = this->get_request_type(wsi);
             rc = this->on_http_request(session, (char *)session->in);
-            rc = this->complete_transaction(session, rc);
             break;
         }
         case LWS_CALLBACK_HTTP_BODY:
@@ -420,7 +419,7 @@ int HttpServer::Impl::on_http_request(HttpSession *session, const std::string & 
     if (this->has_oversized_header(session->wsi))
     {
         this->reject_body(session, HttpStatus::RequestHeaderFieldsTooLarge);
-        return 0;
+        return this->complete_transaction(session, 0);
     }
 
     if (session->request_type == HttpRequest::Options && this->is_cors_preflight(session->wsi))
@@ -434,7 +433,7 @@ int HttpServer::Impl::on_http_request(HttpSession *session, const std::string & 
         response.http_header().set_header("access-control-max-age:", "86400");
         response.http_header().set_content_length(0);
         this->send_http_headers(session->wsi, response);
-        return 0;
+        return this->complete_transaction(session, 0);
     }
 
     {
@@ -443,32 +442,30 @@ int HttpServer::Impl::on_http_request(HttpSession *session, const std::string & 
             session->cached_auth_header = std::move(*auth_header);
     }
 
-    int rc = 0;
     const auto resource_path = server->get_resource_path(path);
     if (this->check_resource_auth(session, path, resource_path.has_value()) == false)
-        return 0;
+        return this->complete_transaction(session, 0);
     if (resource_path)
     {
         std::string type = fmt::format("{}; charset={}", mime.get(fs::extension(resource_path.value())), encoding);
-        if (lws_serve_http_file(session->wsi, resource_path.value().c_str(), type.c_str(), nullptr, 0) < 0)
-            rc = -1;
         session->response_pending = true;
-        return rc;
+        // completes a HEAD request at once: the session is freed
+        return lws_serve_http_file(session->wsi, resource_path.value().c_str(), type.c_str(), nullptr, 0) < 0 ? -1 : 0;
     }
     try
     {
         if (this->check_webservices(session, path))
-            return session->rc;
+            return this->complete_transaction(session, session->rc);
     }
     catch (const std::exception & error)
     {
         SIHD_LOG(error, "HttpServer: {}", error.what());
-        return -1;
+        return this->complete_transaction(session, -1);
     }
 
     if (this->serve_not_found(session, path))
-        return 0;
-    return -1;
+        return this->complete_transaction(session, 0);
+    return this->complete_transaction(session, -1);
 }
 
 int HttpServer::Impl::on_http_body(HttpSession *session, const uint8_t *buf, size_t size)
