@@ -140,18 +140,10 @@ void ImguiRunner::_loop_once()
 void ImguiRunner::_loop()
 {
     _gui_running = true;
-    try
-    {
-        while (_running && _gui_running)
-            this->_loop_once();
-    }
-    catch (...)
-    {
-        // the terminal or the window is given back before the exception goes on
-        this->_shutdown();
-        throw;
-    }
-    this->_shutdown();
+    // the terminal or the window is given back even when a frame throws
+    const Defer shutdown([this] { this->_shutdown(); });
+    while (_running && _gui_running)
+        this->_loop_once();
 }
 
 bool ImguiRunner::_new_frame()
