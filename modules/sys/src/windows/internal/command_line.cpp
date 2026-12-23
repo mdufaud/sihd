@@ -28,16 +28,9 @@ std::string search_directories()
     if (GetWindowsDirectoryA(system_dir.data(), static_cast<UINT>(system_dir.size())) != 0)
         directories.append(system_dir.data()).append(";");
 
-    const std::string path = env::get("PATH").value_or("");
-    size_t begin = 0;
-    while (begin < path.size())
+    for (const std::string & path_entry : str::split(env::get("PATH").value_or(""), ';'))
     {
-        size_t end = path.find(';', begin);
-        if (end == std::string::npos)
-            end = path.size();
-        std::string_view entry = std::string_view(path).substr(begin, end - begin);
-        begin = end + 1;
-
+        std::string_view entry = path_entry;
         if (entry.size() > 1 && entry.front() == '"' && entry.back() == '"')
             entry = entry.substr(1, entry.size() - 2);
         const bool unc = entry.starts_with("\\\\") || entry.starts_with("//");
@@ -48,8 +41,7 @@ std::string search_directories()
     return directories;
 }
 
-} // namespace
-
+// cmd.exe parses the command line of a batch file again: no quoting makes an argument safe there
 bool is_batch_file(std::string_view path)
 {
     // windows drops the trailing dots and spaces of a file name
@@ -57,6 +49,8 @@ bool is_batch_file(std::string_view path)
     const std::string name = str::to_lower_copy(path.substr(0, last == std::string_view::npos ? 0 : last + 1));
     return name.ends_with(".bat") || name.ends_with(".cmd");
 }
+
+} // namespace
 
 Result<std::string> program_path(std::string_view program)
 {

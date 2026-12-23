@@ -5,7 +5,6 @@
 #include <list>
 #include <mutex>
 #include <span>
-#include <thread>
 
 #include <sihd/sys/EventPoll.hpp>
 #include <sihd/sys/SigHandler.hpp>
@@ -63,7 +62,6 @@ class SigWatcher: public sihd::util::Named,
         bool call_previous_handler(int sig);
 
         bool start();
-        // from its own callback only requests the stop: the next stop() or the destructor completes it
         bool stop();
         bool is_running() const;
 
@@ -103,7 +101,6 @@ class SigWatcher: public sihd::util::Named,
 
         sihd::util::Worker _worker;
         std::atomic<bool> _running;
-        std::atomic<std::thread::id> _notifying_thread;
         std::atomic<sihd::util::Duration> _polling_interval_ns;
 };
 

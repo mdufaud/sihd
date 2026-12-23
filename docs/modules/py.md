@@ -5,7 +5,7 @@ Python bindings for sihd, built on pybind11. The build produces the extension mo
 | | |
 |---|---|
 | Depends on | any of `util`, `sys`, `core`, `zlib`, `net`, `http` that are in the build |
-| External libraries | pybind11, python3 (3.12) |
+| External libraries | pybind11, python3 (3.15) |
 | Platforms | Linux |
 | Build | `make py=1 m=util,sys,core,net,http,py` (`py=1` is required; a lone `m=py` builds no bindings) |
 | Header | `#include <sihd/py/PyApi.hpp>` |
@@ -20,7 +20,7 @@ Python bindings for sihd, built on pybind11. The build produces the extension mo
 
 ### Reachable from Python (`sihd.<module>`)
 
-- `add_child` and `add_child_name` keep the child alive as long as the parent object. `ChannelWaiter` keeps the channels it observes alive. A second `set_observer` replaces the first. An error raised by an observer is reported as unraisable.
+- `add_child` and `add_child_name` keep the child alive as long as the Python object of the parent they were called on, which a chained call (`root.get_child("a").add_child(x)`) may drop at once: keep a reference to that parent. `ChannelWaiter` keeps the channels it observes alive. A second `set_observer` replaces the first. An error raised by an observer is reported as unraisable.
 - A node deleted by its parent (`reset()`, `remove_children`) leaves its script handle dangling: collecting the handle is safe, calling it is not. Drop the handles of a device before resetting its parent.
 - `util`: `Node`, `Named`, `Configurable`, `Node.ChildEntry`, `AService`, `ServiceController`, `IClock`, `SystemClock`, `SteadyClock`, `Waitable`, `Scheduler`, `Splitter`, `Timestamp`, `Duration`, `IArray` and typed arrays (`ArrChar` and the others); submodules `log`, `types`, `thread`, `time`.
 - `sys`: `Uuid`, `ProcessInfo`, `Color`, `Bitmap`; submodules `fs` (`exists`, `is_file`, `is_dir`, `children`, `recursive_children`, `normalize`, `combine`, `remove_file`, ...), `os` (`pid`, `current_rss`, `peak_rss`, `max_fds`, `is_run_by_debugger`, ...), `user` (`is_root`, `name`; `name` returns `None` on failure), `signal` (`stop_received`, `should_stop`, `reset_received`, ...), `screenshot` (`take_screen`, `take_under_cursor`, `take_focused`, `take_window_name`).

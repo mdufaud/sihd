@@ -303,7 +303,8 @@ bool is_reparse_point(const std::string & path)
 void get_recursive_children(const std::string & path,
                             std::vector<std::string> & children,
                             uint32_t current_depth,
-                            uint32_t max_depth)
+                            uint32_t max_depth,
+                            bool enter_reparse_points)
 {
     if (max_depth > 0 && current_depth >= max_depth)
         return;
@@ -316,10 +317,11 @@ void get_recursive_children(const std::string & path,
     while (it != end)
     {
         const std::string childpath = it->path().string();
-        if (!is_reparse_point(childpath) && it->is_directory(ec) && it->is_symlink(ec) == false)
+        if ((enter_reparse_points || !is_reparse_point(childpath)) && it->is_directory(ec)
+            && it->is_symlink(ec) == false)
         {
             children.push_back(childpath + sep_str());
-            get_recursive_children(childpath, children, current_depth + 1, max_depth);
+            get_recursive_children(childpath, children, current_depth + 1, max_depth, enter_reparse_points);
         }
         else
         {
@@ -335,7 +337,7 @@ std::vector<std::string> recursive_children(const std::string & path, uint32_t m
 {
     std::vector<std::string> ret;
     uint32_t current_depth = 0;
-    get_recursive_children(path, ret, current_depth, max_depth);
+    get_recursive_children(path, ret, current_depth, max_depth, true);
     return ret;
 }
 
@@ -348,7 +350,8 @@ Result<void> remove_directories(const std::string & path)
     if (is_symlink(root) || is_reparse_point(root))
         return std::unexpected(Error(invalid_argument, "'{}' is a link", path));
 
-    std::vector<std::string> children = recursive_children(root);
+    std::vector<std::string> children;
+    get_recursive_children(root, children, 0, 0, false);
     Result<void> res = {};
     for (auto it = children.rbegin(); it != children.rend(); ++it)
     {

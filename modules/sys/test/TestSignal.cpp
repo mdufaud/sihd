@@ -211,25 +211,6 @@ TEST_F(TestSignal, test_signal_watcher_catches_a_signal_taken_by_an_older_thread
 
     EXPECT_TRUE(caught);
 }
-
-TEST_F(TestSignal, test_signal_watcher_stops_from_its_own_callback)
-{
-    Synchronizer stopped(2);
-    SigWatcher watcher("stop-in-callback-test");
-    Handler<SigWatcher *> handler([&stopped](SigWatcher *self) {
-        self->stop();
-        (void)stopped.sync(std::chrono::seconds(5));
-    });
-    watcher.add_observer(&handler);
-    ASSERT_TRUE(watcher.add_signal(sig_term));
-    ASSERT_TRUE(watcher.set_polling_frequency(100));
-    ASSERT_TRUE(watcher.start());
-
-    send_self(sig_term);
-
-    EXPECT_TRUE(stopped.sync(std::chrono::seconds(5)));
-    EXPECT_FALSE(watcher.is_running());
-}
 #endif
 
 TEST_F(TestSignal, test_signal_watcher_add_after_start_refused)

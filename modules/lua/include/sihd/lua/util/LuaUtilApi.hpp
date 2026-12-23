@@ -316,7 +316,7 @@ class LuaUtilApi
                     if (!function.isFunction())
                         return std::unexpected(sihd::util::Error(sihd::util::ErrorCode::invalid_argument,
                                                                  "add_observer: expected a function"));
-                    auto handler = std::make_unique<Handler>(function.state(), function);
+                    auto handler = std::make_shared<Handler>(function.state(), function);
                     Handler *added = handler.get();
                     lua_State *universe = added->slot.universe();
                     {
@@ -331,7 +331,7 @@ class LuaUtilApi
 
                 static void remove_all(T *owner, lua_State *state)
                 {
-                    std::vector<std::unique_ptr<Handler>> removed;
+                    std::vector<std::shared_ptr<Handler>> removed;
                     {
                         std::lock_guard lock(mutex());
                         const auto [first, last] = handlers().equal_range(owner);
@@ -358,16 +358,17 @@ class LuaUtilApi
                 // the observable may already be destroyed: the handler stays, without its function
                 static void retire(lua_State *universe)
                 {
-                    std::vector<Handler *> retired;
+                    // held: another thread may remove its observers once the lua lock is released
+                    std::vector<std::shared_ptr<Handler>> retired;
                     {
                         std::lock_guard lock(mutex());
                         for (const auto & [_, handler] : handlers())
                         {
                             if (handler->slot.universe() == universe)
-                                retired.push_back(handler.get());
+                                retired.push_back(handler);
                         }
                     }
-                    for (Handler *handler : retired)
+                    for (const auto & handler : retired)
                         handler->slot.retire();
                 }
 
@@ -378,9 +379,9 @@ class LuaUtilApi
                 }
 
                 // never destroyed: the universe holding the functions is closed by the end of the process
-                static std::multimap<T *, std::unique_ptr<Handler>> & handlers()
+                static std::multimap<T *, std::shared_ptr<Handler>> & handlers()
                 {
-                    static auto & instance = *new std::multimap<T *, std::unique_ptr<Handler>>;
+                    static auto & instance = *new std::multimap<T *, std::shared_ptr<Handler>>;
                     return instance;
                 }
         };

@@ -134,6 +134,8 @@ bool iequals(std::string_view s1, std::string_view s2);
 std::string escape_xml(std::string_view text);
 // control characters and invalid utf8 as \xNN: a remote text forges no log line nor terminal sequence
 std::string escape_control(std::string_view text);
+// CR, LF or NUL: what ends a header line early
+bool has_line_break(std::string_view text);
 
 std::string to_hex(uint64_t n);
 std::string to_dec(uint64_t n);

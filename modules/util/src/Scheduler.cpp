@@ -51,7 +51,6 @@ Scheduler::~Scheduler()
     // is_running() is still false right after start(), before the thread runs
     if (_service_controller.current_state != ThreadedServiceController::StartFailure)
         this->stop();
-    this->join_worker();
     this->clear_tasks();
 }
 

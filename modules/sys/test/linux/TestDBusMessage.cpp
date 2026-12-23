@@ -754,6 +754,32 @@ TEST_F(TestDBusMessage, test_receive_drops_a_signal_from_another_sender)
     EXPECT_EQ(Iter(*received).get<std::string>().value_or(""), "genuine");
 }
 
+TEST_F(TestDBusMessage, test_receive_checks_the_sender_against_the_rule_of_the_signal)
+{
+    if (!PrivateDBus::available() || !can_forge_signal())
+        GTEST_SKIP() << "no dbus-daemon or busctl";
+    PrivateDBus bus;
+    ASSERT_TRUE(bus.start());
+    Connection service;
+    ASSERT_TRUE(service.open(bus.address()).has_value());
+    ASSERT_TRUE(service.request_name("org.sihd.Service").has_value());
+    Connection client;
+    ASSERT_TRUE(client.open(bus.address()).has_value());
+    ASSERT_TRUE(client.add_match("type='signal',sender='org.sihd.Service',interface='org.sihd.Test'").has_value());
+    // any sender, for other signals only
+    ASSERT_TRUE(client.add_match("type='signal',path_namespace='/org/other'").has_value());
+
+    ASSERT_TRUE(forge_signal(bus.address(), {"/org/sihd/Test", "org.sihd.Test", "Changed", "s", "forged"}));
+    Message signal;
+    ASSERT_TRUE(signal.signal("/org/sihd/Test", "org.sihd.Test", "Changed").has_value());
+    ASSERT_TRUE(signal.add("genuine").has_value());
+    ASSERT_TRUE(signal.send(service).has_value());
+    auto changed = receive_member(client, "Changed");
+
+    ASSERT_TRUE(changed.has_value());
+    EXPECT_EQ(Iter(*changed).get<std::string>().value_or(""), "genuine");
+}
+
 TEST_F(TestDBusMessage, test_receive_follows_the_owner_of_a_matched_name)
 {
     if (!PrivateDBus::available())

@@ -41,7 +41,7 @@ class LuaSysApi
                 bool has_pending() const;
 
             private:
-                luabridge::LuaRef _callback;
+                LuaUtilApi::LuaCallback _callback;
                 std::queue<std::string> _queue;
                 mutable std::mutex _mutex;
         };

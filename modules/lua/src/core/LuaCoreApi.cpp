@@ -1,3 +1,4 @@
+#include <atomic>
 #include <set>
 #include <vector>
 
@@ -39,7 +40,7 @@ std::mutex handler_map_mutex;
 auto & handler_map = *new std::map<lua_State *, std::unique_ptr<LuaCoreApi::LuaChannelHandler>>;
 
 class LuaChannelWaiter;
-// waiters are only touched under the lua lock of their universe, the set itself is shared by universes
+// taken without the lua lock: a waiter is cleared under it, which can wait for an observer wanting the lua lock
 std::mutex waiters_mutex;
 auto & waiters = *new std::set<LuaChannelWaiter *>;
 
@@ -56,11 +57,14 @@ class LuaChannelWaiter: public ChannelWaiter
 
         ~LuaChannelWaiter()
         {
+            // collected by lua_close: no other thread may get the lua lock
+            if (!_attached)
+                return;
+            LuaGilRelease release(_universe);
             {
                 std::lock_guard lock(waiters_mutex);
                 waiters.erase(this);
             }
-            LuaGilRelease release(_universe);
             this->clear();
         }
 
@@ -74,28 +78,35 @@ class LuaChannelWaiter: public ChannelWaiter
             _channel = luabridge::LuaRef::fromStack(_universe);
         }
 
+        void attach()
+        {
+            LuaGilRelease release(_universe);
+            std::lock_guard lock(waiters_mutex);
+            waiters.insert(this);
+            _attached = true;
+        }
+
         void drop_anchor() { _channel = luabridge::LuaRef(_universe); }
 
         // before lua_close: the channels it frees must have no observer left
         static void detach_all(lua_State *universe)
         {
-            std::vector<LuaChannelWaiter *> detached;
-            {
-                std::lock_guard lock(waiters_mutex);
-                for (LuaChannelWaiter *waiter : waiters)
-                {
-                    if (waiter->universe() == universe)
-                        detached.push_back(waiter);
-                }
-            }
             LuaGilRelease release(universe);
-            for (LuaChannelWaiter *waiter : detached)
+            // held until the end: a waiter another thread collects is still being cleared
+            std::lock_guard lock(waiters_mutex);
+            std::erase_if(waiters, [universe](LuaChannelWaiter *waiter) {
+                if (waiter->universe() != universe)
+                    return false;
                 waiter->clear();
+                waiter->_attached = false;
+                return true;
+            });
         }
 
     private:
         lua_State *_universe;
         luabridge::LuaRef _channel;
+        std::atomic<bool> _attached = false;
 };
 
 // every C++ local dies in here: the factory raises from a frame that only holds the waiter pointer
@@ -114,10 +125,7 @@ int new_waiter(lua_State *state, LuaChannelWaiter *& waiter)
         return push_error(state, error_from_exception(exception));
     }
     waiter->anchor(state, 2);
-    {
-        std::lock_guard lock(waiters_mutex);
-        waiters.insert(waiter);
-    }
+    waiter->attach();
     Vm::at_close(universe, &waiters, &LuaChannelWaiter::detach_all);
     return 0;
 }
@@ -159,7 +167,7 @@ void LuaCoreApi::load(Vm & vm)
         std::lock_guard lock(handler_map_mutex);
         std::unique_ptr<LuaChannelHandler> & handler = handler_map[universe];
         if (handler == nullptr)
-            handler = std::make_unique<LuaChannelHandler>(universe);
+            handler = std::make_unique<LuaChannelHandler>();
     }
     Vm::at_close(universe, &handler_map, [](lua_State *closing) {
         LuaChannelHandler *handler = LuaCoreApi::get_handler(closing);
@@ -441,7 +449,7 @@ void LuaCoreApi::load(Vm & vm)
         .endNamespace();
 }
 
-LuaCoreApi::LuaChannelHandler::LuaChannelHandler([[maybe_unused]] lua_State *state) {}
+LuaCoreApi::LuaChannelHandler::LuaChannelHandler() = default;
 
 LuaCoreApi::LuaChannelHandler::~LuaChannelHandler() = default;
 

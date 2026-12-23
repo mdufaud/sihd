@@ -449,6 +449,25 @@ TEST_F(TestFS, test_fs_fast_io)
     EXPECT_FALSE(fs::read_all("/there/is/no/path.txt").has_value());
 }
 
+TEST_F(TestFS, test_fs_write_private)
+{
+    TmpDir tmp_path;
+    const std::string path = fs::combine({tmp_path.path(), "secret"});
+    ASSERT_TRUE(fs::write(path, "a longer previous content").has_value());
+
+    const auto saved = fs::write_private(path, "line\n");
+
+    ASSERT_TRUE(saved.has_value()) << saved.error().message;
+    EXPECT_EQ(fs::read_all(path, true).value_or(""), "line\n");
+    EXPECT_EQ(fs::children(tmp_path.path()).size(), 1u);
+    if constexpr (!build::is_windows)
+    {
+        using std::filesystem::perms;
+        EXPECT_EQ(std::filesystem::status(path).permissions(), perms::owner_read | perms::owner_write);
+    }
+    EXPECT_FALSE(fs::write_private(fs::combine({tmp_path.path(), "missing", "secret"}), "x").has_value());
+}
+
 TEST_F(TestFS, test_fs_read_lines)
 {
     TmpDir tmp_path;

@@ -27,12 +27,7 @@ class Observable
 
     public:
         Observable() = default;
-        ~Observable()
-        {
-            std::lock_guard lock(_mutex);
-            if (_watcher != nullptr) [[unlikely]]
-                _watcher->on_observable_destroyed();
-        }
+        ~Observable() = default;
 
         bool add_observer(IHandler<T *> *obs, bool add_to_front = false)
         {

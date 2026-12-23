@@ -155,6 +155,8 @@ sihd::util::Result<std::string> read_all(sihd::util::ZStringView path, bool bina
 // fast write into file; text mode translates LF to CRLF on windows
 sihd::util::Result<void> write(const std::string & path, std::string_view view, bool append = false);
 sihd::util::Result<void> write_binary(const std::string & path, std::string_view view, bool append = false);
+// for secrets: an owner-only file written beside 'path' then renamed over it, a failure leaves 'path' untouched
+sihd::util::Result<void> write_private(const std::string & path, std::string_view view);
 
 sihd::util::Result<void> chdir(sihd::util::ZStringView path);
 

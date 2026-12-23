@@ -242,6 +242,7 @@ struct StdFdWrapper
         Result<void> lift_child_end(int & fd, int target);
 
         void add_pipe();
+        void drop_unused_pipe();
         bool process_read_pipe();
         bool flush_pending();
 
@@ -267,6 +268,15 @@ void StdFdWrapper::add_pipe()
     this->fd_read = fd_read;
     this->fd_write = fd_write;
     this->borrowed = false;
+}
+
+// a pipe no child was given yet: once started, the read end still serves the running child
+void StdFdWrapper::drop_unused_pipe()
+{
+    if (this->fd_write < 0)
+        return;
+    this->release_child_end(this->fd_write);
+    safe_close(this->fd_read);
 }
 
 void StdFdWrapper::release_child_end(int & fd)
@@ -366,6 +376,7 @@ void StdFdWrapper::redirect_to(std::string & output)
 void StdFdWrapper::redirect_to(Process::FileDescType fd)
 {
     this->fun = nullptr;
+    this->drop_unused_pipe();
     this->fd_write = fd;
     this->borrowed = true;
 }
@@ -373,6 +384,7 @@ void StdFdWrapper::redirect_to(Process::FileDescType fd)
 bool StdFdWrapper::redirect_to_file(const std::string & path, bool append, mode_t open_mode)
 {
     this->fun = nullptr;
+    this->drop_unused_pipe();
     bool success = false;
     this->fd_write = open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC | (append ? O_APPEND : O_TRUNC), open_mode);
     this->borrowed = false;
@@ -722,6 +734,23 @@ bool Process::stderr_to_file(const std::string & path, bool append)
 
 #if defined(ENABLE_FORK)
 
+namespace
+{
+
+// the child writes its errno there, or closes it by its exec
+std::optional<int> read_exec_errno(int fd)
+{
+    int exec_errno = 0;
+    ssize_t received = read(fd, &exec_errno, sizeof(exec_errno));
+    while (received < 0 && errno == EINTR)
+        received = read(fd, &exec_errno, sizeof(exec_errno));
+    if (received != static_cast<ssize_t>(sizeof(exec_errno)))
+        return std::nullopt;
+    return exec_errno;
+}
+
+} // namespace
+
 Result<void> Process::_do_fork(const std::vector<const char *> & argv)
 {
     // the exec array is owned here: nothing may allocate in the forked child
@@ -833,19 +862,11 @@ Result<void> Process::_do_fork(const std::vector<const char *> & argv)
     if (!_fun_to_execute)
     {
         safe_close(report[1]);
-        int exec_errno = 0;
-        ssize_t received = -1;
-        while (received < 0)
-        {
-            received = read(report[0], &exec_errno, sizeof(exec_errno));
-            if (received < 0 && errno != EINTR)
-                break;
-        }
-        if (received == static_cast<ssize_t>(sizeof(exec_errno)))
+        if (const std::optional<int> exec_errno = read_exec_errno(report[0]))
         {
             while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR)
                 ;
-            return std::unexpected(Error(error_errno(exec_errno), "could not spawn '{}'", argv[0]));
+            return std::unexpected(Error(error_errno(*exec_errno), "could not spawn '{}'", argv[0]));
         }
     }
     _impl->process_watcher.watch(pid);

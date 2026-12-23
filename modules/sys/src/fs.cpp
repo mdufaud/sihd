@@ -573,6 +573,30 @@ Result<void> write_binary(const std::string & path, std::string_view view, bool 
     return write_with_mode(path, view, append ? "ab" : "wb");
 }
 
+Result<void> write_private(const std::string & path, std::string_view view)
+{
+    File file;
+    auto opened = file.open_tmp(path + ".", true);
+    SIHD_UNEXPECTED_RETURN(opened);
+    const std::string tmp_path = file.path();
+    auto wrote = file.write(view.data(), view.size());
+    auto closed = file.close();
+
+    Result<void> saved;
+    if (!wrote)
+        saved = std::unexpected(std::move(wrote).error());
+    else if (*wrote != view.size())
+        saved = std::unexpected(Error(io_error, "short write to '{}'", tmp_path));
+    else if (!closed)
+        saved = std::unexpected(std::move(closed).error());
+    else
+        saved = rename(tmp_path, path);
+
+    if (!saved)
+        (void)remove_file(tmp_path);
+    return saved;
+}
+
 Result<std::string> read(const std::string & path, Slice slice, bool binary)
 {
     File file;

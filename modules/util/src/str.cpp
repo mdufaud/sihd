@@ -1023,6 +1023,11 @@ std::string escape_xml(std::string_view text)
     return replace(text, {{"&", "&amp;"}, {"<", "&lt;"}, {">", "&gt;"}, {"\"", "&quot;"}, {"'", "&apos;"}});
 }
 
+bool has_line_break(std::string_view text)
+{
+    return text.find_first_of(std::string_view("\r\n\0", 3)) != std::string_view::npos;
+}
+
 std::string escape_control(std::string_view text)
 {
     std::string escaped;

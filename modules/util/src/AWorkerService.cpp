@@ -1,3 +1,6 @@
+#include <exception>
+#include <stdexcept>
+
 #include <sihd/util/AWorkerService.hpp>
 #include <sihd/util/thread.hpp>
 
@@ -18,22 +21,8 @@ bool AWorkerService::run()
     return this->on_work_start();
 }
 
-void AWorkerService::join_worker()
-{
-    _worker.stop_worker();
-}
-
-bool AWorkerService::is_worker_thread() const
-{
-    return _worker.is_worker_thread();
-}
-
 bool AWorkerService::on_start()
 {
-    // a restart from the worker thread would revive the loop that is stopping
-    if (_worker.is_worker_thread())
-        return false;
-    _worker.stop_worker();
     this->stop_requested = false;
     return _worker.start_worker(this->thread_name());
 }
@@ -42,7 +31,15 @@ bool AWorkerService::on_stop()
 {
     this->stop_requested = true;
     this->on_work_stop();
-    return _worker.stop_worker();
+    try
+    {
+        return _worker.stop_worker();
+    }
+    catch (const std::logic_error &)
+    {
+        // a stop from its own thread: a Scheduler would only log the exception of its task
+        std::terminate();
+    }
 }
 
 bool AWorkerService::is_running() const

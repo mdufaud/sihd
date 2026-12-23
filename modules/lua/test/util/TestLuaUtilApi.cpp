@@ -96,6 +96,14 @@ TEST_F(TestLuaUtilApi, test_luautil_thread_stress)
     this->do_script("test/util/lua/test_thread_stress.lua");
 }
 
+TEST_F(TestLuaUtilApi, test_luautil_worker_outlives_the_coroutine_that_made_it)
+{
+    LuaUtilApi::load_base(_vm);
+    LuaUtilApi::load_threading(_vm);
+
+    this->expect_script_passes_in_child("test/util/lua/test_runner_coroutine_gc.lua");
+}
+
 TEST_F(TestLuaUtilApi, test_luautil_add_child_keeps_the_child_alive)
 {
     LuaUtilApi::load_base(_vm);

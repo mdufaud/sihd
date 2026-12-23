@@ -24,7 +24,7 @@ class LuaCoreApi
         class LuaChannelHandler: public sihd::util::IHandler<sihd::core::Channel *>
         {
             public:
-                LuaChannelHandler(lua_State *state);
+                LuaChannelHandler();
                 ~LuaChannelHandler();
 
                 void handle(sihd::core::Channel *c) override;

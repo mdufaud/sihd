@@ -38,7 +38,7 @@ The header `sihd/lua/config.hpp` is generated in the build directory and defines
 ### Reachable from scripts (`sihd.<module>`)
 
 - `sihd.Error`: raised by a failing binding, caught with `pcall`; `code` compares to `sihd.ErrorCode.<name>` (the `sihd::util::ErrorCode` names), `message`, `retryable()`.
-- `add_child` and `add_child_name` keep the child alive as long as the parent handle. A `ChannelWaiter` keeps its channel alive. A second `set_observer` replaces the first, and an observer may remove itself.
+- `add_child` and `add_child_name` keep the child alive as long as the parent handle they were called on, which a chained call (`root:get_child("a"):add_child(x)`) may drop at once: keep that handle in a variable. A `ChannelWaiter` keeps its channel alive. A second `set_observer` replaces the first, and an observer may remove itself.
 - `ChannelWaiter:observe(channel)` accepts a channel and `observing()` returns one.
 - `File:write(str, n)` drops the last `n` bytes and raises `invalid_argument` when `n` is past the string.
 - A node deleted by its parent (`reset()`, `remove_children`) leaves its script handle dangling: collecting the handle is safe, calling it is not. Drop the handles of a device before resetting its parent.

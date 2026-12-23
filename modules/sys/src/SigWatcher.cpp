@@ -60,7 +60,7 @@ SigWatcher::SigWatcher(std::initializer_list<int> signals, Callback callback): S
 
 SigWatcher::~SigWatcher()
 {
-    if (this->is_running() || _worker.is_worker_started())
+    if (this->is_running())
         this->stop();
 }
 
@@ -150,11 +150,8 @@ bool SigWatcher::call_previous_handler(int sig)
 
 bool SigWatcher::start()
 {
-    if (_running.load(std::memory_order_relaxed) || _notifying_thread.load() == std::this_thread::get_id())
+    if (_running.load(std::memory_order_relaxed))
         return false;
-    // a stop requested from the callback is completed first
-    if (_worker.is_worker_started())
-        this->stop();
 
     _running.store(true, std::memory_order_relaxed);
 
@@ -201,9 +198,6 @@ bool SigWatcher::stop()
 #if defined(SIHD_HAS_SIGNALFD)
     _poll.request_stop();
 #endif
-    // the worker cannot join itself
-    if (_notifying_thread.load() == std::this_thread::get_id())
-        return true;
     bool ret = _worker.stop_worker();
 
 #if defined(SIHD_HAS_SIGNALFD)
@@ -225,7 +219,6 @@ void SigWatcher::_notify_signals()
 {
     if (!_signals_to_handle.empty())
     {
-        _notifying_thread.store(std::this_thread::get_id());
         if (_callback)
         {
             for (int sig : _signals_to_handle)
@@ -233,7 +226,6 @@ void SigWatcher::_notify_signals()
         }
         this->notify_observers(this);
         _signals_to_handle.clear();
-        _notifying_thread.store(std::thread::id());
     }
 }
 

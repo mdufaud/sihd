@@ -1016,20 +1016,6 @@ bool LuaUtilApi::LuaCoroutine::create()
     return parent.new_thread(_vm);
 }
 
-namespace
-{
-
-// a LuaRef lives as long as the state it was made from: a script coroutine may be collected first
-luabridge::LuaRef on_main_state(luabridge::LuaRef ref)
-{
-    lua_State *main = Vm::main_state(ref.state());
-    ref.push();
-    lua_xmove(ref.state(), main, 1);
-    return luabridge::LuaRef::fromStack(main);
-}
-
-} // namespace
-
 LuaUtilApi::LuaObserverSlot::LuaObserverSlot(lua_State *state, luabridge::LuaRef function):
     _universe(Vm::main_state(state)),
     _callback(std::make_shared<LuaCallback>(state, function))
@@ -1046,7 +1032,7 @@ void LuaUtilApi::LuaObserverSlot::retire()
     _callback.reset();
 }
 
-LuaUtilApi::LuaCallback::LuaCallback(lua_State *state, luabridge::LuaRef function): _runner(on_main_state(function))
+LuaUtilApi::LuaCallback::LuaCallback(lua_State *state, luabridge::LuaRef function): _runner(function)
 {
     _coroutine.set_state(Vm::main_state(state));
     if (_coroutine.create())
@@ -1060,8 +1046,6 @@ LuaUtilApi::LuaScheduler::~LuaScheduler()
     // join before the coroutine anchor is destroyed
     if (_service_controller.current_state != ThreadedServiceController::StartFailure)
         this->stop();
-    LuaGilRelease release(_lua_coroutine.state());
-    this->join_worker();
 }
 
 bool LuaUtilApi::LuaScheduler::start()
@@ -1070,15 +1054,6 @@ bool LuaUtilApi::LuaScheduler::start()
         return false;
     if (this->is_running())
         return true;
-    if (this->is_worker_thread())
-        return false;
-
-    {
-        // a run stopped by one of its tasks still uses its coroutine until it is joined
-        LuaGilRelease release(_lua_coroutine.parent());
-        this->join_worker();
-    }
-
     if (_lua_coroutine.create() == false)
         return false;
 
@@ -1110,13 +1085,8 @@ bool LuaUtilApi::LuaScheduler::stop()
         LuaGilRelease release(_lua_coroutine.state());
         success = Scheduler::stop();
     }
-    // from a task, the coroutine is the one running: left to the next start or stop
-    if (success && !this->is_worker_thread())
+    if (success)
     {
-        {
-            LuaGilRelease release(_lua_coroutine.state());
-            this->join_worker();
-        }
         {
             // drop the coroutine pointer from every surviving task before the coroutine
             // is closed, so no task keeps a dangling _exec_state across a restart
@@ -1145,7 +1115,21 @@ void LuaUtilApi::LuaScheduler::set_state(lua_State *state)
     _lua_coroutine.set_state(state);
 }
 
-LuaUtilApi::LuaThreadRunner::LuaThreadRunner(luabridge::LuaRef lua_ref): _fun(lua_ref) {}
+namespace
+{
+
+// a LuaRef lives as long as the state it was made from: a script coroutine may be collected first
+luabridge::LuaRef on_main_state(luabridge::LuaRef ref)
+{
+    lua_State *main = Vm::main_state(ref.state());
+    ref.push();
+    lua_xmove(ref.state(), main, 1);
+    return luabridge::LuaRef::fromStack(main);
+}
+
+} // namespace
+
+LuaUtilApi::LuaThreadRunner::LuaThreadRunner(luabridge::LuaRef lua_ref): _fun(on_main_state(lua_ref)) {}
 
 LuaUtilApi::LuaThreadRunner::~LuaThreadRunner()
 {
@@ -1236,13 +1220,8 @@ void LuaUtilApi::LuaWorker::set_state(lua_State *state)
 
 bool LuaUtilApi::LuaWorker::start_worker(const std::string_view name)
 {
-    if (this->is_worker_started() == false && !this->is_worker_thread())
+    if (this->is_worker_started() == false)
     {
-        {
-            // a run stopped by its own method still uses its coroutine until it is joined
-            LuaGilRelease release(_lua_coroutine.state());
-            Worker::stop_worker();
-        }
         if (_lua_coroutine.create() == false)
             return false;
         _lua_runnable.new_lua_state(_lua_coroutine.state());
@@ -1258,12 +1237,8 @@ bool LuaUtilApi::LuaWorker::stop_worker()
         LuaGilRelease release(_lua_coroutine.state());
         ret = Worker::stop_worker();
     }
-    // from the runnable, the coroutine is the one running: left to the next start or stop
-    if (!this->is_worker_thread())
-    {
-        _lua_runnable.reset_lua_state();
-        _lua_coroutine.destroy();
-    }
+    _lua_runnable.reset_lua_state();
+    _lua_coroutine.destroy();
     return ret;
 }
 
@@ -1285,13 +1260,8 @@ void LuaUtilApi::LuaStepWorker::set_state(lua_State *state)
 
 bool LuaUtilApi::LuaStepWorker::start_worker(const std::string_view name)
 {
-    if (this->is_worker_started() == false && !this->is_worker_thread())
+    if (this->is_worker_started() == false)
     {
-        {
-            // a run stopped by its own method still uses its coroutine until it is joined
-            LuaGilRelease release(_lua_coroutine.state());
-            StepWorker::stop_worker();
-        }
         if (_lua_coroutine.create() == false)
             return false;
         _lua_runnable.new_lua_state(_lua_coroutine.state());
@@ -1307,12 +1277,8 @@ bool LuaUtilApi::LuaStepWorker::stop_worker()
         LuaGilRelease release(_lua_coroutine.state());
         ret = StepWorker::stop_worker();
     }
-    // from the runnable, the coroutine is the one running: left to the next start or stop
-    if (!this->is_worker_thread())
-    {
-        _lua_runnable.reset_lua_state();
-        _lua_coroutine.destroy();
-    }
+    _lua_runnable.reset_lua_state();
+    _lua_coroutine.destroy();
     return ret;
 }
 

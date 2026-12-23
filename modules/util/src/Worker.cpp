@@ -1,7 +1,6 @@
 #include <stdexcept>
 #include <system_error>
 
-#include <sihd/util/Defer.hpp>
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/ScopedModifier.hpp>
 #include <sihd/util/Worker.hpp>
@@ -13,7 +12,7 @@ namespace sihd::util
 
 SIHD_LOGGER;
 
-Worker::Worker(): _started(false), _running(false), _sync_start(false), _start_sync(2), _join_pending(false) {}
+Worker::Worker(): _started(false), _running(false), _sync_start(false), _start_sync(2) {}
 
 Worker::Worker(IRunnable *runnable): Worker()
 {
@@ -43,25 +42,8 @@ void Worker::set_runnable(IRunnable *runnable)
     this->set_method([runnable] { return runnable->run(); });
 }
 
-bool Worker::is_worker_thread() const
-{
-    return _thread_id.load() == std::this_thread::get_id();
-}
-
 bool Worker::start_worker(std::string_view name)
 {
-    // joined before _started is set again: the previous thread would keep looping
-    if (_join_pending)
-    {
-        if (this->is_worker_thread())
-        {
-            SIHD_LOG(error, "Worker: cannot restart worker '{}' from its own thread", name);
-            return false;
-        }
-        if (_join_pending.exchange(false) && _worker_thread.joinable())
-            _worker_thread.join();
-    }
-
     if (_started.exchange(true) == true)
         return true;
 
@@ -108,9 +90,6 @@ bool Worker::start_sync_worker(std::string_view name)
 bool Worker::pre_run()
 {
     ScopedModifier modifier(_running, true);
-    _thread_id = std::this_thread::get_id();
-    // thread ids are reused once joined
-    Defer forget_thread_id([this] { _thread_id = std::thread::id(); });
     SIHD_UNEXPECTED_LOG(thread::set_name(_worker_thread_name));
     if (_sync_start)
         _start_sync.sync();
@@ -124,13 +103,12 @@ bool Worker::run()
 
 bool Worker::stop_worker()
 {
-    bool ret = true;
-    if (_started.exchange(false))
-    {
-        ret = this->on_worker_stop();
-        _join_pending = true;
-    }
-    if (!this->is_worker_thread() && _join_pending.exchange(false) && _worker_thread.joinable())
+    if (_started && _worker_thread.get_id() == std::this_thread::get_id())
+        throw std::logic_error("Worker: cannot be stopped from its own thread: " + _worker_thread_name);
+    if (_started.exchange(false) == false)
+        return true;
+    bool ret = this->on_worker_stop();
+    if (_worker_thread.joinable())
         _worker_thread.join();
     return ret;
 }

@@ -1230,6 +1230,27 @@ TEST_F(TestProcess, test_process_failed_execute_closes_its_pipes)
 
     EXPECT_EQ(ProcessInfo(os::pid()).metrics().fd_count, fds_before);
 }
+
+TEST_F(TestProcess, test_process_replaced_output_closes_its_pipe)
+{
+    if constexpr (!build::is_linux)
+        GTEST_SKIP() << "the open fds are counted in /proc";
+    TmpDir tmp_dir;
+    const auto fds_before = ProcessInfo(os::pid()).metrics().fd_count;
+
+    {
+        Process proc;
+        proc.stdout_to([](std::string_view) {});
+        proc.stdout_to(STDERR_FILENO);
+        proc.stdout_close();
+        proc.stderr_to([](std::string_view) {});
+        ASSERT_TRUE(proc.stderr_to_file(fs::combine(tmp_dir.path(), "err")));
+        proc.stderr_close();
+        EXPECT_EQ(ProcessInfo(os::pid()).metrics().fd_count, fds_before);
+    }
+
+    EXPECT_NE(fcntl(STDERR_FILENO, F_GETFD), -1);
+}
 #endif
 
 } // namespace test

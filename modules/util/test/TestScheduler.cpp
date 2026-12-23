@@ -1,10 +1,12 @@
 #include <atomic>
+#include <thread>
 
 #include <gtest/gtest.h>
 
 #include <sihd/util/Defer.hpp>
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/Scheduler.hpp>
+#include <sihd/util/Synchronizer.hpp>
 #include <sihd/util/Waitable.hpp>
 #include <sihd/util/build.hpp>
 #include <sihd/util/profiling.hpp>
@@ -12,6 +14,7 @@
 
 #include "clock/clock_helper.hpp"
 #include "test_helper.hpp"
+#include "watchdog/test_watchdog.hpp"
 
 namespace test
 {
@@ -701,50 +704,26 @@ TEST_F(TestScheduler, test_sched_destroyed_right_after_start)
     }
 }
 
-TEST_F(TestScheduler, test_sched_stop_from_its_own_task)
+TEST_F(TestScheduler, test_sched_stop_from_its_own_task_ends_the_program)
 {
-    Waitable waitable;
-    bool stopped_from_task = false;
-    Scheduler scheduler("scheduler");
-    scheduler.add_task(new Task([&] {
-        Defer signal([&] {
-            auto guard = waitable.guard();
-            stopped_from_task = true;
-            waitable.notify_all();
-        });
-        scheduler.stop();
-        return true;
-    }));
-    ASSERT_TRUE(scheduler.start());
+    if constexpr (build::is_windows)
+        GTEST_SKIP() << "abort waits for the crash reporter under wine";
 
-    EXPECT_TRUE(waitable.wait_for(std::chrono::seconds(5), [&] { return stopped_from_task; }));
+#if GTEST_HAS_DEATH_TEST
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
 
-    // joins the worker thread the task could not join
-    scheduler.stop();
-}
-
-TEST_F(TestScheduler, test_sched_restarts_after_a_stop_from_its_own_task)
-{
-    Waitable waitable;
-    int played = 0;
-    Scheduler scheduler("scheduler");
-    const auto stopping_task = [&] {
-        scheduler.stop();
-        auto guard = waitable.guard();
-        ++played;
-        waitable.notify_all();
-        return true;
-    };
-
-    scheduler.add_task(new Task(stopping_task));
-    ASSERT_TRUE(scheduler.start());
-    ASSERT_TRUE(waitable.wait_for(std::chrono::seconds(5), [&] { return played == 1; }));
-
-    scheduler.add_task(new Task(stopping_task));
-    ASSERT_TRUE(scheduler.start());
-    ASSERT_TRUE(waitable.wait_for(std::chrono::seconds(5), [&] { return played == 2; }));
-
-    EXPECT_TRUE(scheduler.stop());
+    EXPECT_DEATH(
+        {
+            bound_child_process();
+            Scheduler scheduler("self-stopped");
+            scheduler.add_task(new Task([&scheduler] { return scheduler.stop(); }));
+            scheduler.start();
+            std::this_thread::sleep_for(std::chrono::seconds(5));
+        },
+        "cannot be stopped from its own thread: self-stopped");
+#else
+    GTEST_SKIP() << "no death test on this platform";
+#endif
 }
 
 } // namespace test

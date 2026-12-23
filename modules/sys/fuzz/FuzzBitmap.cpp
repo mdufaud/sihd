@@ -6,6 +6,7 @@
 
 #include <sihd/sys/Bitmap.hpp>
 #include <sihd/util/ArrayView.hpp>
+#include <sihd/util/endian.hpp>
 
 #include <fuzzer/FuzzedDataProvider.h>
 
@@ -16,8 +17,8 @@ namespace
 {
 void put_le(std::vector<uint8_t> & out, uint32_t value, size_t size)
 {
-    for (size_t index = 0; index < size; ++index)
-        out.push_back(static_cast<uint8_t>(value >> (8 * index)));
+    out.resize(out.size() + size);
+    endian::write_le(value, out.data() + out.size() - size, size);
 }
 
 // a well formed header whose sizes and offsets may lie

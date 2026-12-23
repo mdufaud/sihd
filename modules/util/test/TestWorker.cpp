@@ -199,4 +199,20 @@ TEST_F(TestWorker, test_worker_set_method_refused_while_started)
 
     EXPECT_NO_THROW(worker.set_method([] { return true; }));
 }
+TEST_F(TestWorker, test_worker_refuses_to_stop_from_its_own_thread)
+{
+    Worker worker;
+    Synchronizer refused(2);
+    worker.set_method([&] {
+        EXPECT_THROW(worker.stop_worker(), std::logic_error);
+        refused.sync();
+        return true;
+    });
+    ASSERT_TRUE(worker.start_sync_worker("self-stop"));
+
+    refused.sync();
+
+    EXPECT_TRUE(worker.stop_worker());
+}
+
 } // namespace test

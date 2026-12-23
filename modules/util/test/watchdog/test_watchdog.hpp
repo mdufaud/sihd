@@ -129,6 +129,15 @@ class TestWatchdog: public ::testing::EmptyTestEventListener
         std::thread _thread;
 };
 
+// for the child of a death test, which no watchdog follows
+inline void bound_child_process(std::chrono::seconds limit = std::chrono::seconds(10))
+{
+    std::thread([limit] {
+        std::this_thread::sleep_for(limit);
+        std::_Exit(2);
+    }).detach();
+}
+
 // below the 2 minutes a test binary gets as a whole: the watchdog names the test before the binary is killed
 inline void install_test_watchdog(std::chrono::seconds limit = std::chrono::seconds(60))
 {

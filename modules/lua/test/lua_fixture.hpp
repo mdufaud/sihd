@@ -1,10 +1,9 @@
 #ifndef __SIHD_LUA_TEST_LUA_FIXTURE_HPP__
 #define __SIHD_LUA_TEST_LUA_FIXTURE_HPP__
 
-#include <chrono>
 #include <cstdlib>
 #include <string>
-#include <thread>
+#include <test_watchdog.hpp>
 
 #include <fmt/format.h>
 #include <gtest/gtest.h>
@@ -14,14 +13,6 @@
 
 namespace test
 {
-
-inline void bound_child_process(std::chrono::seconds limit = std::chrono::seconds(10))
-{
-    std::thread([limit] {
-        std::this_thread::sleep_for(limit);
-        std::_Exit(2);
-    }).detach();
-}
 
 class LuaFixture: public ::testing::Test
 {

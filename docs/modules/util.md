@@ -37,12 +37,12 @@
 
 ### Threads and scheduling
 
-- `Worker`: runs a method or `IRunnable` on a thread (`start_worker`, `start_sync_worker`, `stop_worker`, `set_runnable`, `set_method`: both throw `std::logic_error` while the worker is started). A `stop_worker` from the worker's own method only requests the stop: the next `stop_worker` or `start_worker` from another thread joins it, and `start_worker` from its own thread then fails. `is_worker_thread` tells which thread calls.
+- `Worker`: runs a method or `IRunnable` on a thread (`start_worker`, `start_sync_worker`, `stop_worker`, `set_runnable`, `set_method`: both throw `std::logic_error` while the worker is started). `stop_worker` from the worker's own thread throws `std::logic_error`; the `stop` of a `Scheduler` from one of its tasks ends the program with that error.
 - `StepWorker`: `Worker` that calls its runnable at a fixed frequency (`set_frequency`, `frequency`, `pause_worker`, `resume_worker`, `set_callback_setup`, `set_callback_teardown`).
 - `ThreadPool`: fixed-size pool; `add_job` returns a `std::future`, `complete_all_jobs`, `wait_all_jobs`, `remaining_jobs`, `stats`.
 - `IRunnable`, `Runnable`: interface and wrapper for a `bool run()` unit of work (from a function, a method, or another `IRunnable`).
 - `Task`, `TaskOptions`, `LatenessPolicy`: a runnable scheduled at `run_at` or `run_in`, rescheduled from the previous run by `reschedule_time`; `LatenessPolicy` selects `replay_missed`, `push_back` or `skip_missed` for late runs.
-- `Scheduler`: service that plays `Task`s in time order (`add_task`, `remove_task`, `clear_tasks`, `pause`, `resume`, `set_clock`, `set_idle_policy` with `IdlePolicy`, `set_spin_window`, `set_skip_missed_on_start`). Configurable. A `stop` then `start` resumes like `pause` then `resume`: `run_in` tasks wait out the stopped time instead of replaying it. A task may call `stop`. It cannot call `start` again from the worker thread.
+- `Scheduler`: service that plays `Task`s in time order (`add_task`, `remove_task`, `clear_tasks`, `pause`, `resume`, `set_clock`, `set_idle_policy` with `IdlePolicy`, `set_spin_window`, `set_skip_missed_on_start`). Configurable. A `stop` then `start` resumes like `pause` then `resume`: `run_in` tasks wait out the stopped time instead of replaying it.
 - `Timer`: one-shot callback run after a `Duration` unless `cancel()` is called first.
 - `TimedHandler`: wraps an `IHandler` and records how long each call takes (`stat`, `last`, `set_active`).
 - `RateLimiter`: allows at most N events per window (`allow`, `retry_after`, `full`, `reset`).
@@ -53,7 +53,7 @@
 
 ### Observers and callbacks
 
-- `Observable<T>`: notifies registered `IHandler<T *>` observers (`add_observer`, `remove_observer`, `is_observer`, `observers_count`, `set_watcher`). A watcher is told when the `Observable` is destroyed (`on_observable_destroyed`).
+- `Observable<T>`: notifies registered `IHandler<T *>` observers (`add_observer`, `remove_observer`, `is_observer`, `observers_count`, `set_watcher`).
 - `ObservableDelegate<T>`: `Observable` that notifies on behalf of another object (`notify_observers_delegate`).
 - `IObserverWatcher`, `ObserverWatcher`: hooks around each notification and each observer call.
 - `ObserverWaiter<T>`: blocks until observed notifications arrive (`observe`, `wait`, `wait_for`, `wait_nb`, `wait_for_nb`, `prev_wait`, `prev_wait_for`, `clear`). `prev_wait` variants are for a write and a wait on the same thread.
@@ -117,7 +117,7 @@
   - Regex and glob: `regex_match`, `regex_replace`, `regex_filter`, `glob_match`, `glob_filter`.
   - Conversions: `to_bool`, `to_signed`, `to_unsigned`, `to_float`, `to_double`, `to_hex`, `to_dec`, `to_oct`, `to_base64`, `from_base64`, `from_hex`, `convert_from_string<T>`, each returning `Result`.
   - Formatting: `format`, `format_time`, `format_localtime`, `bytes_str`, `hexdump`, `hexdump_fmt`, `word_wrap`, `wrap`, `demangle`, `demangle_type_name`.
-  - Escapes and enclosures: `unquote`, `remove_escape_char`, `remove_enclosing`, `find_char_not_escaped`, `escape_xml`, `escape_control` (control characters as `\xNN`, for a remote text in a log or a terminal).
+  - Escapes and enclosures: `unquote`, `remove_escape_char`, `remove_enclosing`, `find_char_not_escaped`, `escape_xml`, `escape_control` (control characters as `\xNN`, for a remote text in a log or a terminal), `has_line_break` (CR, LF or NUL in a header value).
   - Search and output: `search` (matches a selection string against a list), `print`, `println`, `generate_random`, `generate_random_printable`.
 - `ZStringView`: a `std::string_view` guaranteed NUL-terminated, built from a literal, a `std::string` or a `const char *`, never from a `std::string_view` (`c_str`, `view`). C api wrappers (`sys::linux_::dbus`, `fs::read_all`) take it, and their string constants are `constexpr ZStringView`.
 - `Url`: parsed URL components (`scheme`, `userinfo`, and others) with `decode`, `encode`, `str_encode`, `str_decode`. `decode(text)` returns a `Result` for a text from outside (config, network): `invalid_argument` when the port is not a number up to 65535, and the url is kept. The constructor is for a url the program writes and throws `std::runtime_error` instead. Without `//`, `localhost:8080/path` is a host and a port: digits from 1 to 65535 up to `/`, `?`, `#` or the end. `scheme` stays empty, `has_authority` false, and `encode` writes the same text back. `data`, `fax`, `geo`, `mailto`, `news`, `sms`, `tel` and `urn` stay schemes.

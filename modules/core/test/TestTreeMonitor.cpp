@@ -3,7 +3,6 @@
 #include <chrono>
 #include <clock_helper.hpp>
 #include <map>
-#include <memory>
 #include <thread>
 #include <utility>
 
@@ -1064,36 +1063,6 @@ TEST_F(TestTreeMonitor, test_removed_observer_not_called)
     counter.removed = true;
     ASSERT_TRUE(monitor.flush());
     EXPECT_EQ(counter.late_calls, 0);
-}
-
-TEST_F(TestTreeMonitor, test_treemonitor_reset_releases_a_removed_live_channel)
-{
-    Node root("root");
-    Channel channel("channel", "int", 1);
-    TreeMonitor monitor;
-    ASSERT_TRUE(root.add_child(&channel, false));
-    ASSERT_TRUE(monitor.observe(&root));
-    ASSERT_TRUE(monitor.observes(&channel));
-    ASSERT_TRUE(root.remove_child(&channel));
-
-    monitor.reset();
-
-    EXPECT_EQ(channel.watcher(), nullptr);
-}
-
-TEST_F(TestTreeMonitor, test_treemonitor_reset_after_a_removed_channel_is_destroyed)
-{
-    Node root("root");
-    TreeMonitor monitor;
-    auto channel = std::make_unique<Channel>("channel", "int", 1);
-    ASSERT_TRUE(root.add_child(channel.get(), false));
-    ASSERT_TRUE(monitor.observe(&root));
-    ASSERT_TRUE(root.remove_child(channel.get()));
-    channel.reset();
-
-    monitor.reset();
-
-    EXPECT_EQ(monitor.channels_count(), 0u);
 }
 
 } // namespace test

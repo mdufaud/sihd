@@ -1471,6 +1471,15 @@ TEST_F(TestStr, test_str_escape_control)
     EXPECT_EQ(str::escape_control("\xf0\x9f\x98\x80"), "\xf0\x9f\x98\x80");
 }
 
+TEST_F(TestStr, test_str_has_line_break)
+{
+    EXPECT_FALSE(str::has_line_break(""));
+    EXPECT_FALSE(str::has_line_break("plain\ttext"));
+    EXPECT_TRUE(str::has_line_break("a\rb"));
+    EXPECT_TRUE(str::has_line_break("a\n"));
+    EXPECT_TRUE(str::has_line_break(std::string_view("a\0b", 3)));
+}
+
 TEST_F(TestStr, test_str_from_hex)
 {
     auto bytes = str::from_hex("68656C6c6f00ff");

@@ -35,9 +35,9 @@ Result<void> apply_match(::DBusConnection *connection, ZStringView rule, MatchFu
     return {};
 }
 
-std::optional<std::string> sender_of(std::string_view rule)
+// key: with its '=', "sender="
+std::optional<std::string> value_of(std::string_view rule, std::string_view key)
 {
-    constexpr std::string_view key = "sender=";
     for (size_t pos = rule.find(key); pos != std::string_view::npos; pos = rule.find(key, pos + 1))
     {
         const size_t before = rule.find_last_not_of(' ', pos == 0 ? 0 : pos - 1);
@@ -49,6 +49,28 @@ std::optional<std::string> sender_of(std::string_view rule)
         return std::string(value.substr(0, value.find_first_of("',")));
     }
     return std::nullopt;
+}
+
+std::optional<std::string> sender_of(std::string_view rule)
+{
+    return value_of(rule, "sender=");
+}
+
+bool allows(std::string_view rule, std::string_view key, const char *value)
+{
+    const auto expected = value_of(rule, key);
+    return !expected || *expected == string_or_empty(value);
+}
+
+// the bus checked the arguments of the rule: only what names the signal is compared
+bool names_signal(std::string_view rule, ::DBusMessage *message)
+{
+    const std::string path = string_or_empty(dbus_message_get_path(message));
+    const std::string root = value_of(rule, "path_namespace=").value_or("/");
+    const bool is_in_namespace = root == "/" || path == root || path.starts_with(root + "/");
+    return is_in_namespace && allows(rule, "type=", "signal") && allows(rule, "path=", path.c_str())
+           && allows(rule, "interface=", dbus_message_get_interface(message))
+           && allows(rule, "member=", dbus_message_get_member(message));
 }
 
 // a unique name and the bus driver own themselves
@@ -272,24 +294,14 @@ bool Connection::Impl::accepts(::DBusMessage *message)
     if (dbus_message_get_type(message) != DBUS_MESSAGE_TYPE_SIGNAL)
         return true;
     const std::string sender = string_or_empty(dbus_message_get_sender(message));
-    bool from_anyone = rules.empty();
-    bool from_rule_sender = false;
-    bool wants_driver = false;
-    for (const std::string & rule : rules)
-    {
-        const std::optional<std::string> expected = sender_of(rule);
-        if (!expected.has_value())
-        {
-            from_anyone = true;
-            continue;
-        }
-        wants_driver = wants_driver || *expected == bus_driver.view();
-        const auto owner = owners.find(*expected);
-        from_rule_sender = from_rule_sender || sender == (owner != owners.end() ? owner->second : *expected);
-    }
-
+    const bool is_wanted = rules.empty() || std::ranges::any_of(rules, [&](const std::string & rule) {
+                               const std::string expected = sender_of(rule).value_or(sender);
+                               const auto owner = owners.find(expected);
+                               return sender == (owner != owners.end() ? owner->second : expected)
+                                      && names_signal(rule, message);
+                           });
     if (sender != bus_driver.view())
-        return from_anyone || from_rule_sender;
+        return is_wanted;
     const char *name = nullptr;
     const char *old_owner = nullptr;
     const char *new_owner = nullptr;
@@ -309,7 +321,7 @@ bool Connection::Impl::accepts(::DBusMessage *message)
         return true;
     followed->second = new_owner;
     // followed for the sender check only, unless a rule asks the bus driver
-    return from_anyone || wants_driver;
+    return is_wanted;
 }
 
 Result<void> Connection::add_match(ZStringView rule)
@@ -323,10 +335,15 @@ Result<void> Connection::add_match(ZStringView rule)
     if (sender.has_value() && is_well_known(*sender) && !_impl->owners.contains(*sender))
     {
         // followed before asking: no change of owner falls between both
-        auto followed = apply_match(_impl->connection, owner_change_rule(*sender), dbus_bus_add_match);
+        const std::string owner_change = owner_change_rule(*sender);
+        auto followed = apply_match(_impl->connection, owner_change, dbus_bus_add_match);
         auto owner = followed.and_then([this, &sender] { return owner_of(*this, *sender); });
         if (!owner.has_value())
+        {
             (void)apply_match(_impl->connection, rule, dbus_bus_remove_match);
+            if (followed.has_value())
+                (void)apply_match(_impl->connection, owner_change, dbus_bus_remove_match);
+        }
         SIHD_UNEXPECTED_RETURN(owner);
         _impl->owners.emplace(*sender, std::move(*owner));
     }

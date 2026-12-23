@@ -647,7 +647,7 @@ void LuaSysApi::load_all(Vm & vm)
     LuaSysApi::load_process(vm);
 }
 
-LuaSysApi::LuaProcessCallback::LuaProcessCallback(luabridge::LuaRef callback): _callback(callback) {}
+LuaSysApi::LuaProcessCallback::LuaProcessCallback(luabridge::LuaRef callback): _callback(callback.state(), callback) {}
 
 LuaSysApi::LuaProcessCallback::~LuaProcessCallback() = default;
 
@@ -669,7 +669,7 @@ void LuaSysApi::LuaProcessCallback::flush()
     {
         try
         {
-            _callback(to_process.front());
+            _callback.notify<std::string>(to_process.front());
         }
         catch (const luabridge::LuaException & e)
         {
