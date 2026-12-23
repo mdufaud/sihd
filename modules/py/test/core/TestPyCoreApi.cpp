@@ -132,6 +132,21 @@ TEST_F(TestPyCoreApi, test_pycore_channel_waiter_observes_another_channel)
 #endif
 }
 
+TEST_F(TestPyCoreApi, test_pycore_channel_keeps_its_owner_alive)
+{
+#if GTEST_HAS_DEATH_TEST
+    GTEST_FLAG_SET(death_test_style, "threadsafe");
+    DirectorySwitcher dir_switcher(lib_path());
+    require_py_environment();
+
+    EXPECT_EXIT(run_script_and_exit(dir_switcher.old_cwd() + "/test/core/py/test_owner_lifetime.py"),
+                testing::ExitedWithCode(EXIT_SUCCESS),
+                "");
+#else
+    GTEST_SKIP() << "no death test on this platform";
+#endif
+}
+
 TEST_F(TestPyCoreApi, test_pycore_exit_with_a_registered_observer)
 {
     if constexpr (build::is_statically_linked)

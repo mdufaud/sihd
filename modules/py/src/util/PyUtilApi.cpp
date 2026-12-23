@@ -6,6 +6,7 @@
 #include <mutex>
 #include <vector>
 
+#include <sihd/py/OwnedBySelf.hpp>
 #include <sihd/py/util/PyUtilApi.hpp>
 #include <sihd/util/AService.hpp>
 #include <sihd/util/Duration.hpp>
@@ -299,7 +300,7 @@ void PyUtilApi::add_util_api(PyApi::PyModule & pymodule)
         .def(
             "parent",
             +[](Named *self) -> Node * { return self->parent(); },
-            pybind11::return_value_policy::reference_internal)
+            OwnedBySelf {})
         .def("name", &Named::name)
         .def("full_name", &Named::full_name)
         .def("class_name", &Named::class_name)
@@ -308,11 +309,11 @@ void PyUtilApi::add_util_api(PyApi::PyModule & pymodule)
         .def(
             "root",
             +[](Named *self) -> Node * { return self->root(); },
-            pybind11::return_value_policy::reference_internal)
+            OwnedBySelf {})
         .def(
             "find",
             +[](Named *self, const std::string & path) -> Named * { return self->find(path); },
-            pybind11::return_value_policy::reference_internal);
+            OwnedBySelf {});
 
     pybind11::class_<Node::ChildEntry>(m_util, "ChildEntry")
         .def_readonly("name", &Node::ChildEntry::name)
@@ -335,7 +336,7 @@ void PyUtilApi::add_util_api(PyApi::PyModule & pymodule)
         .def(
             "get_child",
             +[](Node *self, const std::string & name) -> Named * { return self->get_child(name); },
-            pybind11::return_value_policy::reference_internal)
+            OwnedBySelf {})
         .def(
             "add_child",
             +[](Node *self, Named *child) { return self->add_child(child, false); },
@@ -349,11 +350,11 @@ void PyUtilApi::add_util_api(PyApi::PyModule & pymodule)
         .def("is_link", &Node::is_link)
         .def("add_link", &Node::add_link)
         .def("remove_link", &Node::remove_link)
-        .def("resolve_link", &Node::resolve_link, pybind11::return_value_policy::reference_internal)
+        .def("resolve_link", &Node::resolve_link, OwnedBySelf {})
         .def("resolve_links", [](Node *self) { return self->resolve_links(); })
         .def("tree_str", static_cast<std::string (Node::*)() const>(&Node::tree_str))
         .def("tree_desc_str", &Node::tree_desc_str)
-        .def("children", &Node::children, pybind11::return_value_policy::reference_internal)
+        .def("children", &Node::children, OwnedBySelf {})
         .def("children_keys", &Node::children_keys, pybind11::return_value_policy::reference_internal);
 
     pybind11::enum_<ServiceController::State>(m_util, "ServiceState")
@@ -383,7 +384,7 @@ void PyUtilApi::add_util_api(PyApi::PyModule & pymodule)
         .def("stop", &AService::stop, pybind11::call_guard<pybind11::gil_scoped_release>())
         .def("reset", &AService::reset, pybind11::call_guard<pybind11::gil_scoped_release>())
         .def("is_running", &AService::is_running)
-        .def("service_ctrl", &AService::service_ctrl, pybind11::return_value_policy::reference_internal);
+        .def("service_ctrl", &AService::service_ctrl, OwnedBySelf {});
 
     pybind11::class_<IClock>(m_util, "IClock")
         .def("is_steady", &IClock::is_steady)
@@ -416,7 +417,7 @@ void PyUtilApi::add_util_api(PyApi::PyModule & pymodule)
                  [](const std::string & name, Node *parent) -> Scheduler * { return new PyScheduler(name, parent); }),
              pybind11::keep_alive<1, 3>())
         .def(pybind11::init([](const std::string & name) -> Scheduler * { return new PyScheduler(name); }))
-        .def("clock", &Scheduler::clock, pybind11::return_value_policy::reference_internal)
+        .def("clock", &Scheduler::clock, OwnedBySelf {})
         .def("set_clock", &Scheduler::set_clock)
         .def("set_no_delay", &Scheduler::set_no_delay, pybind11::arg("active"))
         .def("set_idle_policy", &Scheduler::set_idle_policy, pybind11::arg("policy"))

@@ -16,6 +16,7 @@
 #include <sihd/core/DevWorker.hpp>
 #include <sihd/core/DevWorkerPool.hpp>
 #include <sihd/core/Device.hpp>
+#include <sihd/py/OwnedBySelf.hpp>
 #include <sihd/py/core/PyCoreApi.hpp>
 #include <sihd/py/util/PyUtilApi.hpp>
 #include <sihd/util/Logger.hpp>
@@ -85,9 +86,7 @@ void PyCoreApi::add_core_api(PyApi::PyModule & pymodule)
         .def(pybind11::init<const std::string &, const std::string &>())
         .def("set_write_on_change", &Channel::set_write_on_change)
         .def("timestamp", &Channel::timestamp)
-        .def("array",
-             static_cast<const IArray *(Channel::*)() const>(&Channel::array),
-             pybind11::return_value_policy::reference_internal)
+        .def("array", static_cast<const IArray *(Channel::*)() const>(&Channel::array), OwnedBySelf {})
         .def("notify", &Channel::notify, pybind11::call_guard<pybind11::gil_scoped_release>())
         .def("size", &Channel::size)
         .def("capacity", &Channel::capacity)
@@ -204,15 +203,15 @@ void PyCoreApi::add_core_api(PyApi::PyModule & pymodule)
             "find_channel",
             +[](Device *self, const std::string & name) { return self->find_channel(name); },
             pybind11::call_guard<pybind11::gil_scoped_release>(),
-            pybind11::return_value_policy::reference_internal)
+            OwnedBySelf {})
         .def(
             "get_channel",
             +[](Device *self, const std::string & name) { return self->get_channel(name); },
             pybind11::call_guard<pybind11::gil_scoped_release>(),
-            pybind11::return_value_policy::reference_internal)
+            OwnedBySelf {})
         .def("add_channel",
              static_cast<Channel *(Device::*)(const std::string &, std::string_view, size_t)>(&Device::add_channel),
-             pybind11::return_value_policy::reference_internal)
+             OwnedBySelf {})
         .def("setup",
              static_cast<bool (Device::*)()>(&ACoreService::setup),
              pybind11::call_guard<pybind11::gil_scoped_release>())
@@ -237,7 +236,7 @@ void PyCoreApi::add_core_api(PyApi::PyModule & pymodule)
             [](Device & self) {
                 return dynamic_cast<ServiceController *>(static_cast<AService &>(self).service_ctrl());
             },
-            pybind11::return_value_policy::reference_internal);
+            OwnedBySelf {});
 
     pybind11::class_<Core, Device, SmartNodePtr<Core>>(m_core, "Core")
         .def(pybind11::init<const std::string &, Node *>(), pybind11::keep_alive<1, 3>())

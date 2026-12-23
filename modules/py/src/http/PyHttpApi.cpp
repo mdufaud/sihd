@@ -14,6 +14,7 @@
 #include <sihd/http/WebService.hpp>
 #include <sihd/http/navigator/NavigatorResponse.hpp>
 #include <sihd/http/request.hpp>
+#include <sihd/py/OwnedBySelf.hpp>
 #include <sihd/py/http/PyHttpApi.hpp>
 #include <sihd/util/Configurable.hpp>
 #include <sihd/util/Logger.hpp>
@@ -378,7 +379,7 @@ void PyHttpApi::add_http_api(PyApi::PyModule & pymodule)
             "add_web_service",
             [](HttpServer & self, const std::string & name) { return self.add_child<WebService>(name); },
             pybind11::arg("name"),
-            pybind11::return_value_policy::reference_internal)
+            OwnedBySelf {})
         .def(
             "start",
             [](HttpServer & self) { return self.start(); },
