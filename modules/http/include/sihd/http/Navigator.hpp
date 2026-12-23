@@ -125,7 +125,12 @@ class Navigator
         void add_user_agent(const std::string & ua);
         void set_user_agent_rotation(bool enable);
 
+        static constexpr size_t default_ws_max_message_size = 1024 * 1024;
+
+        // from a hook, success only means the connection will be tried: on_ws_open or on_ws_error follows
         sihd::util::Result<void> ws_connect(std::string_view url, sihd::util::ZStringView protocol = "");
+        // a larger message received closes the connection; 0 means no limit
+        void set_ws_max_message_size(size_t size);
         bool ws_send(std::string_view text);
         bool ws_send_binary(sihd::util::ArrByteView data);
         void ws_close();
@@ -139,6 +144,8 @@ class Navigator
         std::function<void(std::string_view message)> on_ws_text;
         std::function<void(sihd::util::ArrByteView data)> on_ws_binary;
         std::function<void()> on_ws_close;
+        // a connection asked from a hook could not be opened
+        std::function<void(std::string_view reason)> on_ws_error;
         std::function<void(uint16_t code, std::string_view reason)> on_ws_peer_close;
         // called when a 401 or redirect-to-login is detected; return true to retry
         std::function<bool()> on_auth_required;

@@ -260,13 +260,14 @@ Result<void> Navigator::set_cookie(std::string_view name, std::string_view value
     if (domain.empty())
         return std::unexpected(Error(invalid_argument, "a navigator cookie needs a domain"));
     std::string host(domain);
-    const bool secure = str::to_lower_copy(domain).starts_with("https://");
-    if (secure)
+    bool secure = false;
+    if (domain.contains("://"))
     {
         Url url;
         auto decoded = url.decode(domain);
         SIHD_UNEXPECTED_RETURN(decoded);
         host = url.host;
+        secure = str::to_lower_copy(url.scheme) == "https";
     }
     std::string cookie_line = fmt::format("{}\tTRUE\t/\t{}\t0\t{}\t{}", host, secure ? "TRUE" : "FALSE", name, value);
     return _impl->client.add_cookie(cookie_line);
@@ -355,6 +356,11 @@ bool Navigator::ws_send(std::string_view text)
 bool Navigator::ws_send_binary(ArrByteView data)
 {
     return _impl->ws_queue_message(data.buf(), data.byte_size(), true);
+}
+
+void Navigator::set_ws_max_message_size(size_t size)
+{
+    _impl->ws.max_message_size = size;
 }
 
 void Navigator::ws_close()

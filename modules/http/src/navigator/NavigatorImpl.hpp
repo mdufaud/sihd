@@ -99,6 +99,12 @@ struct Navigator::Impl
                 unsigned int proxy_port = 0;
         };
 
+        struct WsProxy
+        {
+                std::string address;
+                unsigned int port = 0;
+        };
+
         struct WsState
         {
                 struct Message
@@ -127,6 +133,7 @@ struct Navigator::Impl
                 enum lws_close_status close_status = LWS_CLOSE_STATUS_NORMAL;
                 std::optional<WsTarget> pending;
                 std::string rx_message;
+                std::atomic<size_t> max_message_size {Navigator::default_ws_max_message_size};
                 std::atomic<bool> stop_requested {false};
                 std::queue<Message> send_queue;
         } ws;
@@ -185,18 +192,13 @@ struct Navigator::Impl
 
         // WebSocket methods (NavigatorWebSocket.cpp)
         static int ws_lws_callback(struct lws *wsi, enum lws_callback_reasons reason, void *user, void *in, size_t len);
-        struct WsProxy
-        {
-                std::string address;
-                unsigned int port = 0;
-        };
-
         sihd::util::Result<WsProxy> ws_proxy();
         sihd::util::Result<WsTarget> ws_target(std::string_view url, sihd::util::ZStringView protocol);
         sihd::util::Result<void> ws_do_connect(std::string_view url, sihd::util::ZStringView protocol);
         sihd::util::Result<void> ws_open_context(WsTarget && target);
         void ws_close_context();
         void ws_run();
+        std::optional<WsTarget> ws_report_failure(const std::string & reason);
         bool ws_close_if_requested(struct lws *wsi);
         int ws_receive(struct lws *wsi, const char *in, size_t len);
         bool ws_in_callback() const;

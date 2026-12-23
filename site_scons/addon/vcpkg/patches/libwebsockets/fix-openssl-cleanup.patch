@@ -1,0 +1,15 @@
+--- a/lib/tls/openssl/openssl-tls.c
++++ b/lib/tls/openssl/openssl-tls.c
+@@ -177,10 +177,6 @@
+ 	}
+ #endif
+ 
+-	if (!--openssl_contexts_using_global_init) {
+-		lwsl_cx_info(context, "Doing SSL library cleanup");
+-#if OPENSSL_VERSION_NUMBER >= 0x10100000L
+-		OPENSSL_cleanup();
+-#endif
+-	}
++	/* OPENSSL_cleanup() is final for the whole process: openssl runs it at exit */
++	--openssl_contexts_using_global_init;
+ }

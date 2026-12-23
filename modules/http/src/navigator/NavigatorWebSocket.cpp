@@ -21,11 +21,8 @@ SIHD_LOGGER;
 namespace
 {
 
-constexpr size_t ws_max_message_size = 1024 * 1024;
-
-// a user hook runs inside lws's C frames: false closes the connection
 template <typename Fn>
-bool run_hook(struct lws *wsi, Fn && fn)
+bool is_hook_done(Fn && fn)
 {
     try
     {
@@ -40,6 +37,15 @@ bool run_hook(struct lws *wsi, Fn && fn)
     {
         SIHD_LOG(error, "Navigator: WebSocket hook threw");
     }
+    return false;
+}
+
+// a user hook runs inside lws's C frames: false closes the connection
+template <typename Fn>
+bool run_hook(struct lws *wsi, Fn && fn)
+{
+    if (is_hook_done(fn))
+        return true;
     lws_close_reason(wsi, LWS_CLOSE_STATUS_UNEXPECTED_CONDITION, nullptr, 0);
     return false;
 }
@@ -200,9 +206,10 @@ bool Navigator::Impl::ws_close_if_requested(struct lws *wsi)
 
 int Navigator::Impl::ws_receive(struct lws *wsi, const char *in, size_t len)
 {
-    if (ws.rx_message.size() + len > ws_max_message_size)
+    const size_t max_message_size = ws.max_message_size;
+    if (max_message_size > 0 && ws.rx_message.size() + len > max_message_size)
     {
-        SIHD_LOG(error, "Navigator: WebSocket message over {} bytes", ws_max_message_size);
+        SIHD_LOG(error, "Navigator: WebSocket message over {} bytes", max_message_size);
         lws_close_reason(wsi, LWS_CLOSE_STATUS_MESSAGE_TOO_LARGE, nullptr, 0);
         return -1;
     }
@@ -238,25 +245,21 @@ Result<Navigator::Impl::WsProxy> Navigator::Impl::ws_proxy()
     if (pt != ProxyType::Http)
         return std::unexpected(Error(ErrorCode::not_supported, "Navigator: WebSocket only supports an HTTP proxy"));
 
-    std::string host = pu;
+    Url url;
+    auto decoded = url.decode(pu.contains("://") ? pu : "http://" + pu);
+    SIHD_UNEXPECTED_RETURN(decoded);
     // lws only speaks clear HTTP to a proxy: its password would leave unencrypted
-    if (str::to_lower_copy(host).starts_with("https://"))
+    if (str::to_lower_copy(url.scheme) != "http")
         return std::unexpected(Error(ErrorCode::not_supported, "Navigator: WebSocket only supports an HTTP proxy"));
-    if (str::to_lower_copy(host).starts_with("http://"))
-        host.erase(0, 7);
 
-    // the port goes apart: lws 4.5.8 keeps it in the address it resolves
-    WsProxy ws_proxy;
-    const size_t port_start = host.find(':', host.starts_with('[') ? host.find(']') : 0);
-    if (port_start != std::string::npos)
-    {
-        ws_proxy.port = str::convert_from_string<unsigned int>(host.substr(port_start + 1)).value_or(0);
-        host.erase(port_start);
-    }
+    std::string userinfo = Url::str_decode(url.userinfo);
     if (!proxy.user.empty() && !proxy.pass.empty())
-        host = proxy.user + ":" + proxy.pass + "@" + host;
-    ws_proxy.address = std::move(host);
-    return ws_proxy;
+        userinfo = proxy.user + ":" + proxy.pass;
+    const bool is_ipv6 = url.host.contains(':');
+    const std::string host = is_ipv6 ? "[" + url.host + "]" : url.host;
+    // the port goes apart: lws 4.5.8 keeps it in the address it resolves
+    return WsProxy {.address = userinfo.empty() ? host : userinfo + "@" + host,
+                    .port = static_cast<unsigned int>(url.port)};
 }
 
 Result<Navigator::Impl::WsTarget> Navigator::Impl::ws_target(std::string_view url, ZStringView protocol)
@@ -265,7 +268,7 @@ Result<Navigator::Impl::WsTarget> Navigator::Impl::ws_target(std::string_view ur
     if (std::ranges::any_of(url, [](char c) { return static_cast<unsigned char>(c) <= 0x20 || c == 0x7f; }))
         return std::unexpected(
             Error(ErrorCode::invalid_argument, "Navigator: space or control character in the WebSocket URL"));
-    if (std::ranges::any_of(protocol.view(), [](char c) { return c == '\r' || c == '\n'; }))
+    if (str::has_line_break(protocol.view()))
         return std::unexpected(Error(ErrorCode::invalid_argument, "Navigator: line break in the WebSocket protocol"));
 
     Url parsed;
@@ -310,8 +313,7 @@ Result<Navigator::Impl::WsTarget> Navigator::Impl::ws_target(std::string_view ur
             target.ssl_flags |= LCCSCF_ALLOW_SELFSIGNED | LCCSCF_SKIP_SERVER_CERT_HOSTNAME_CHECK;
     }
 
-    // Apply Navigator proxy config: lws otherwise silently uses the http_proxy env var.
-    // A non-null http_proxy_address disables that env-var fallback ("" means no proxy).
+    // lws falls back to the http_proxy env var unless it gets an address, "" for no proxy
     auto selected_proxy = this->ws_proxy();
     SIHD_UNEXPECTED_RETURN(selected_proxy);
     if (proxy.disabled || !selected_proxy->address.empty())
@@ -339,7 +341,7 @@ Result<void> Navigator::Impl::ws_open_context(WsTarget && target)
     ctx_info.uid = -1;
     ctx_info.user = this;
     if (ws.target.ssl_flags != 0)
-        enable_lws_tls(ctx_info);
+        ctx_info.options |= LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
     if (ws.target.proxy_address)
     {
         ctx_info.http_proxy_address = ws.target.proxy_address->c_str();
@@ -408,29 +410,54 @@ void Navigator::Impl::ws_close_context()
 
 void Navigator::Impl::ws_run()
 {
+    bool is_from_hook = false;
     while (!ws.stop_requested && ws.worker.is_worker_started())
     {
         lws_service(ws.context.get(), 0);
 
         std::optional<WsTarget> next;
+        std::string failure;
         {
             auto lock = ws.waitable.guard();
             if (!ws.ended)
                 continue;
             next = std::exchange(ws.pending, std::nullopt);
+            // the first connection reports to the thread waiting in ws_connect
+            if (is_from_hook)
+                failure = ws.connect_error;
         }
-        if (!next)
-            return;
+        if (!failure.empty())
+            next = this->ws_report_failure(failure);
 
-        this->ws_close_context();
-        if (ws.stop_requested)
-            return;
-        if (auto opened = this->ws_open_context(std::move(*next)); !opened)
+        bool is_opened = false;
+        while (next && !is_opened)
         {
-            SIHD_LOG(warning, "Navigator: WebSocket reconnection failed: {}", opened.error().message);
-            return;
+            this->ws_close_context();
+            if (ws.stop_requested)
+                return;
+            auto opened = this->ws_open_context(std::move(*next));
+            is_opened = opened.has_value();
+            if (!is_opened)
+                next = this->ws_report_failure(opened.error().message);
         }
+        if (!is_opened)
+            return;
+        is_from_hook = true;
     }
+}
+
+// the hook can ask for another connection
+std::optional<Navigator::Impl::WsTarget> Navigator::Impl::ws_report_failure(const std::string & reason)
+{
+    SIHD_LOG(warning, "Navigator: WebSocket reconnection failed: {}", reason);
+    {
+        const std::thread::id previous_thread = ws.callback_thread.exchange(std::this_thread::get_id());
+        Defer restore_thread([this, previous_thread] { ws.callback_thread = previous_thread; });
+        if (owner->on_ws_error)
+            is_hook_done([&] { owner->on_ws_error(reason); });
+    }
+    auto lock = ws.waitable.guard();
+    return std::exchange(ws.pending, std::nullopt);
 }
 
 bool Navigator::Impl::ws_in_callback() const

@@ -12,11 +12,4 @@
 # pragma clang diagnostic pop
 #endif
 
-namespace sihd::http
-{
-
-void enable_lws_tls(struct lws_context_creation_info & info);
-
-} // namespace sihd::http
-
 #endif

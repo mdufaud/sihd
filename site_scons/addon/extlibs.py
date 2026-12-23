@@ -121,6 +121,7 @@ vcpkg_ports = {
             "patches/libwebsockets/mingw-pthreads.patch",
             "patches/libwebsockets/fix-smp-event-pipes.patch",
             "patches/libwebsockets/fix-proxy-port.patch",
+            "patches/libwebsockets/fix-openssl-cleanup.patch",
         ],
         "recipe_patches": ["patches/libwebsockets/recipe.patch"],
     },

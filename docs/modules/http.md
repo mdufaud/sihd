@@ -60,9 +60,9 @@ HTTP and WebSocket server built on libwebsockets, and HTTP client functions and 
 - `Navigator` transport: `set_timeout`, `set_connect_timeout`, `set_ssl_verify`, `set_http2`, `set_max_response_size`, `set_proxy`, `add_proxy`, `set_proxy_rotation` (`ProxyRotation`), `set_retry` (`max_wait_ms` caps each backoff and `Retry-After` wait; 60 s by default, 0 for no cap), `set_domain_delay_ms`, `set_user_agent_rotation`.
 - `Navigator` redirects and safety: `set_follow_redirects`, `set_max_redirects`, `set_redirect_policy` (`RedirectPolicy`; `SameDomain` compares registrable domains with the public suffix list built into `libpsl`, so `a.co.uk` and `b.co.uk` differ), `set_ssrf_guard`, `set_cross_origin_headers`.
 - `Navigator` hooks: `on_before_request` (may edit `RequestInfo`), `on_after_response`, `on_auth_required`.
-- `Navigator` WebSocket client: `ws_connect` (replaces the current connection), `ws_send`, `ws_send_binary`, `ws_close`, `ws_is_connected`, with `on_ws_open`, `on_ws_text`, `on_ws_binary`, `on_ws_close`, `on_ws_peer_close`.
+- `Navigator` WebSocket client: `ws_connect` (replaces the current connection), `ws_send`, `ws_send_binary`, `ws_close`, `ws_is_connected`, with `on_ws_open`, `on_ws_text`, `on_ws_binary`, `on_ws_close`, `on_ws_peer_close`, `on_ws_error`. A message received past `set_ws_max_message_size` closes the connection (1 MiB by default, 0 for no limit).
   - Each message is delivered whole; one over 1 MiB closes the connection with status 1009.
-  - Hooks run on the WebSocket thread. `ws_close` and `ws_connect` called from a hook are done once the hook returns: `ws_connect` then returns before the handshake, and `on_ws_open` tells its success. A hook that throws closes the connection.
+  - Hooks run on the WebSocket thread. `ws_close` and `ws_connect` called from a hook are done once the hook returns: `ws_connect` then returns before the handshake: `on_ws_open` tells its success, `on_ws_error` its failure with the reason, and may call `ws_connect` again. A hook that throws closes the connection.
   - `ws_send` only queues: it is safe from another thread.
   - A URL with a space or a control character is `invalid_argument`. An `https` proxy is `not_supported`.
 - `NavigatorResponse`: `HttpResponse` plus `final_url`, `redirect_history`, `cookies`, `was_method_downgraded`, `redirect_refusal`, `truncated`.

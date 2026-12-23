@@ -84,11 +84,6 @@ bool is_oversized(struct lws *wsi, enum lws_token_indexes token)
     return lws_hdr_total_length(wsi, token) >= SIHD_HTTP_HEADER_VALUE_BUFSIZE;
 }
 
-bool has_line_break_or_nul(std::string_view str)
-{
-    return str.find_first_of(std::string_view("\r\n\0", 3)) != std::string_view::npos;
-}
-
 } // namespace
 
 void HttpServer::Impl::session_init(HttpSession *session)
@@ -148,8 +143,7 @@ int HttpServer::Impl::_lws_http_callback(struct lws *wsi,
                                          size_t len)
 {
     int rc = 0;
-    // lws also calls the first protocol for a websocket connection, whose session memory is not an HttpSession
-    // and before any connection to load the TLS certificates, with no protocol and the SSL_CTX as user
+    // user is no HttpSession for a websocket, nor before any connection (the SSL_CTX, with no protocol)
     const lws_protocols *protocol = lws_get_protocol(wsi);
     const bool http_session = user != nullptr && protocol != nullptr
                               && protocol->callback == &Impl::_global_http_lws_callback;
@@ -526,6 +520,10 @@ int HttpServer::Impl::on_http_body_end(HttpSession *session)
     catch (const std::exception & error)
     {
         SIHD_LOG(error, "HttpServer: body stream threw: {}", error.what());
+    }
+    catch (...)
+    {
+        SIHD_LOG(error, "HttpServer: body stream threw an unknown exception");
     }
     if (ended == false)
     {
@@ -1091,7 +1089,7 @@ bool HttpServer::Impl::send_http_headers(struct lws *wsi, HttpResponse & respons
     }
     for (const auto & [name, value] : headers.headers())
     {
-        if (has_line_break_or_nul(name) || has_line_break_or_nul(value))
+        if (str::has_line_break(name) || str::has_line_break(value))
         {
             SIHD_LOG(error, "HttpServer: response header '{}' holds a line break, response dropped", name);
             return false;
@@ -1122,7 +1120,7 @@ bool HttpServer::Impl::send_http_headers(struct lws *wsi, HttpResponse & respons
     }
     for (const auto & ck : response.set_cookie_headers())
     {
-        if (has_line_break_or_nul(ck))
+        if (str::has_line_break(ck))
         {
             SIHD_LOG(error, "HttpServer: cookie holds a line break, response dropped");
             return false;

@@ -18,8 +18,8 @@ module/dependency declarations.
 # clang (llvm-mingw) rejects -Wno-error=<unknown-warning> with a -Wunknown-warning-option
 # warning that breaks cmake's flag probes (libpcap C99 check) — GNU-only flags stay out.
 vcpkg_cflags = [
-    "-Wno-error=incompatible-pointer-types",   # libzip 1.7.3 Win32 API function pointers vs mingw-w64 headers + GCC >= 14
-    "-Wno-error=unused-variable",              # libwebsockets v4.5.2 unused 'cname' in context.c on mingw (Windows path not fully valid)
+    "-Wno-error=incompatible-pointer-types",   # libzip: Win32 API function pointers vs mingw-w64 headers + GCC >= 14
+    "-Wno-error=unused-variable",              # libwebsockets: unused 'cname' in context.c on mingw (Windows path not fully valid)
 ]
 vcpkg_cxxflags = []
 
@@ -91,7 +91,7 @@ vcpkg_cmake_configure_options_cross_linux = {
 }
 
 # Windows (mingw cross-compilation from Linux):
-# curl 7.87.0 cmake check_c_source_runs for ioctlsocket/FIONBIO fails because
+# curl: cmake check_c_source_runs for ioctlsocket/FIONBIO fails because
 # the test binary can't execute on the host. Pre-set the result.
 # NOTE: uses _windows (not _cross_windows) because is_cross_building() returns False
 # for x86_64-linux → x86_64-windows (same machine + libc, different platform).

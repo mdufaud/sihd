@@ -446,27 +446,7 @@ Client::Result Client::save_cookies(const std::string & path)
     for (const std::string & line : this->cookie_list())
         jar += line + "\n";
 
-    // owner-only temp renamed over the target: session cookies are secrets
-    sihd::sys::File file;
-    auto opened = file.open_tmp(path + ".", true);
-    SIHD_UNEXPECTED_RETURN(opened);
-    const std::string temp_path = file.path();
-    auto wrote = file.write(jar.data(), jar.size());
-    auto closed = file.close();
-
-    Result saved;
-    if (!wrote)
-        saved = std::unexpected(std::move(wrote).error());
-    else if (*wrote != jar.size())
-        saved = std::unexpected(Error(io_error, "short write to '{}'", temp_path));
-    else if (!closed)
-        saved = std::move(closed);
-    else
-        saved = sihd::sys::fs::rename(temp_path, path);
-
-    if (!saved)
-        (void)sihd::sys::fs::remove_file(temp_path);
-    return saved;
+    return sihd::sys::fs::write_private(path, jar);
 }
 
 Client::Result Client::load_cookies(const std::string & path)

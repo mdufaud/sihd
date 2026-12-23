@@ -242,7 +242,7 @@ bool HttpServer::on_start()
     {
         lws_info.ssl_cert_filepath = _impl->ssl_cert_path.c_str();
         lws_info.ssl_private_key_filepath = _impl->ssl_cert_key.c_str();
-        enable_lws_tls(lws_info);
+        lws_info.options |= LWS_SERVER_OPTION_DO_SSL_GLOBAL_INIT;
         // lws serves an HTTP/2 POST past the filter and before the session exists
         lws_info.alpn = "http/1.1";
     }

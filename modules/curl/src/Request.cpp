@@ -123,11 +123,6 @@ bool get_info(CURL *curl, CURLINFO info, T & value)
     return curl_easy_getinfo(curl, info, &value) == CURLE_OK;
 }
 
-bool has_line_break(std::string_view value)
-{
-    return value.find_first_of(std::string_view("\r\n\0", 3)) != std::string_view::npos;
-}
-
 struct Callbacks
 {
         Request::WriteFn write;
@@ -367,7 +362,7 @@ Result<void> Request::set_connect_timeout(Duration duration)
 
 Result<void> Request::set_user_agent(const std::string & user_agent)
 {
-    if (has_line_break(user_agent))
+    if (str::has_line_break(user_agent))
         return err(invalid_argument, "line break in the user agent");
     if (user_agent.empty())
         // an empty agent means no header: only a null value clears the option
@@ -519,7 +514,7 @@ Result<void> Request::set_nobody(bool on)
 
 Result<void> Request::set_custom_request(const std::string & method)
 {
-    if (has_line_break(method))
+    if (str::has_line_break(method))
         return err(invalid_argument, "line break in the request method");
     _impl->custom_request = method;
     return set_opt(*_impl, CURLOPT_CUSTOMREQUEST, _impl->custom_request.c_str());

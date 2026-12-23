@@ -1142,10 +1142,10 @@ TEST_F(TestNavigator, test_navigator_ws_proxy_auth)
     ASSERT_TRUE(server.wait_ready(std::chrono::milliseconds(500)));
     PublishedPort published(3013, server.get_port());
 
-    const auto run_ws = [](const std::string & user, const std::string & pass) {
+    const auto run_ws = [](const std::string & proxy_url, const std::string & user, const std::string & pass) {
         Navigator navigator;
         navigator.set_ssrf_guard(false);
-        navigator.set_proxy(loopback_url("localhost:3099"));
+        navigator.set_proxy(loopback_url(proxy_url));
         navigator.set_proxy_auth(user, pass);
 
         std::optional<std::string> reply;
@@ -1165,13 +1165,19 @@ TEST_F(TestNavigator, test_navigator_ws_proxy_auth)
         return std::make_pair(connected, reply);
     };
 
-    auto [ok_connected, ok_reply] = run_ws("testuser", "testpass");
+    auto [ok_connected, ok_reply] = run_ws("localhost:3099", "testuser", "testpass");
     EXPECT_TRUE(ok_connected);
     ASSERT_TRUE(ok_reply.has_value());
     EXPECT_EQ(*ok_reply, "hello world");
 
+    // credentials, a scheme and a final slash in the url
+    auto [url_connected, url_reply] = run_ws("http://testuser:testp%61ss@localhost:3099/", "", "");
+    EXPECT_TRUE(url_connected);
+    EXPECT_EQ(proxy.n_200, 2);
+    EXPECT_EQ(url_reply, "hello world");
+
     // wrong credentials: proxy returns 407, connection must fail (proves proxy is actually used)
-    auto [bad_connected, bad_reply] = run_ws("wrong", "creds");
+    auto [bad_connected, bad_reply] = run_ws("localhost:3099", "wrong", "creds");
     EXPECT_FALSE(bad_connected);
     EXPECT_FALSE(bad_reply.has_value());
 
@@ -1469,6 +1475,49 @@ TEST_F(TestNavigator, test_navigator_ws_reconnects_from_a_callback)
     EXPECT_TRUE(reconnection_accepted);
     EXPECT_TRUE(navigator.ws_is_connected());
     navigator.ws_close();
+}
+
+TEST_F(TestNavigator, test_navigator_ws_failed_connection_from_a_callback_is_reported)
+{
+    if constexpr (build::is_run_with_tsan)
+        GTEST_SKIP_("has weird interaction with lws and tsan");
+
+    BasicServerScope<BigMessageServer> scope;
+    scope.start(3003);
+
+    Navigator navigator;
+    allow_local_targets(navigator);
+    const std::string url = loopback_url("ws://localhost:3003");
+
+    int opened = 0;
+    int errors = 0;
+    std::string reason;
+    Waitable waitable;
+    navigator.on_ws_open = [&](std::string_view) {
+        {
+            auto lock = waitable.guard();
+            ++opened;
+        }
+        waitable.notify_all();
+    };
+    navigator.on_ws_text = [&](std::string_view) {
+        // nothing listens there
+        (void)navigator.ws_connect("ws://127.0.0.1:1");
+    };
+
+    navigator.on_ws_error = [&](std::string_view error) {
+        ++errors;
+        reason = error;
+        (void)navigator.ws_connect(url, "big-message");
+    };
+
+    ASSERT_TRUE(navigator.ws_connect(url, "big-message"));
+    ASSERT_TRUE(navigator.ws_send("go"));
+
+    EXPECT_TRUE(waitable.wait_for(Duration(time::sec(5)), [&] { return opened == 2; }));
+    navigator.ws_close();
+    EXPECT_EQ(errors, 1);
+    EXPECT_FALSE(reason.empty());
 }
 
 TEST_F(TestNavigator, test_navigator_ws_close_from_the_open_callback)

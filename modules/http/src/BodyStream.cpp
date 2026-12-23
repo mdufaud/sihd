@@ -10,6 +10,11 @@ namespace sihd::http
 
 SIHD_LOGGER;
 
+bool IBodyStream::on_end([[maybe_unused]] const HttpRequest & request)
+{
+    return true;
+}
+
 BodyStreamFunc::BodyStreamFunc(Func func)
 {
     this->set_func(std::move(func));
