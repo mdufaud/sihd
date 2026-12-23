@@ -29,6 +29,7 @@ class LoggerReaderTcp: public sihd::util::Named,
     public:
         static constexpr size_t max_record_size = 16 * 1024 * 1024;
         static constexpr size_t default_max_pending_size = 64 * 1024 * 1024;
+        static constexpr int default_record_timeout_ms = 30 * 1000;
 
         LoggerReaderTcp(const std::string & name, sihd::util::Node *parent = nullptr);
         virtual ~LoggerReaderTcp();
@@ -39,7 +40,7 @@ class LoggerReaderTcp: public sihd::util::Named,
         // bytes of unfinished records over all clients, 0 for no bound
         bool set_max_pending_size(size_t size);
         // time a client has to finish a record, 0 for no bound
-        bool set_record_timeout(sihd::util::Duration timeout);
+        bool set_record_timeout(int milliseconds);
 
         sihd::util::Result<int> local_port() const;
 

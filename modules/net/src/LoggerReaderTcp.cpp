@@ -16,11 +16,7 @@ SIHD_LOGGER;
 
 using namespace sihd::util;
 
-LoggerReaderTcp::LoggerReaderTcp(const std::string & name, Node *parent):
-    Named(name, parent),
-    _server("tcp-server"),
-    _max_pending_size(default_max_pending_size),
-    _record_timeout(time::seconds(30))
+LoggerReaderTcp::LoggerReaderTcp(const std::string & name, Node *parent): Named(name, parent), _server("tcp-server")
 {
     _server.set_server_handler(&_handler);
     _server.set_service_wait_stop(true);
@@ -29,9 +25,10 @@ LoggerReaderTcp::LoggerReaderTcp(const std::string & name, Node *parent):
     this->add_conf("port", &LoggerReaderTcp::set_port);
     this->add_conf("unix_path", &LoggerReaderTcp::set_unix_path);
     this->add_conf("max_pending_size", &LoggerReaderTcp::set_max_pending_size);
-    this->add_conf("record_timeout", std::function<bool(int64_t)>([this](int64_t milliseconds) {
-                       return this->set_record_timeout(Duration(time::milli(milliseconds)));
-                   }));
+    this->add_conf("record_timeout", &LoggerReaderTcp::set_record_timeout);
+
+    this->set_max_pending_size(default_max_pending_size);
+    this->set_record_timeout(default_record_timeout_ms);
 }
 
 LoggerReaderTcp::~LoggerReaderTcp()
@@ -61,11 +58,11 @@ bool LoggerReaderTcp::set_max_pending_size(size_t size)
     return true;
 }
 
-bool LoggerReaderTcp::set_record_timeout(Duration timeout)
+bool LoggerReaderTcp::set_record_timeout(int milliseconds)
 {
-    if (timeout < Duration(0))
+    if (milliseconds < 0)
         return false;
-    _record_timeout = timeout;
+    _record_timeout = Duration(time::milli(milliseconds));
     return true;
 }
 
