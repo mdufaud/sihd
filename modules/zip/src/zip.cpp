@@ -87,9 +87,12 @@ Result<void> unzip(const std::string & archive_path, const std::string & unzip_f
 
         auto dumped = zip.dump_entry_to_fs(*path, "", size_left);
         SIHD_UNEXPECTED_RETURN(dumped);
-        // a directory can declare a size but writes nothing
-        if (!zip.is_entry_directory())
-            size_left -= zip.current_entry().size;
+        if (zip.is_entry_directory())
+            continue;
+        // the size an entry declares can be a lie
+        const auto written = fs::file_size(*path);
+        SIHD_UNEXPECTED_RETURN(written);
+        size_left -= *written;
     }
 
     return {};

@@ -6,11 +6,13 @@
 
 #include <sihd/ssh/Sftp.hpp>
 #include <sihd/ssh/SshSession.hpp>
+#include <sihd/ssh/SshSubsystemSftp.hpp>
 #include <sihd/sys/TmpDir.hpp>
 #include <sihd/sys/fs.hpp>
 #include <sihd/sys/platform.hpp>
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/Stopwatch.hpp>
+#include <sihd/util/Waitable.hpp>
 #include <sihd/util/ansi.hpp>
 #include <sihd/util/build.hpp>
 #include <sihd/util/time.hpp>
@@ -58,6 +60,41 @@ class TestSftp: public ::testing::Test
             ASSERT_TRUE(_client->open());
         }
 
+        // same as open_jail, the end of the server side handler can be waited for
+        void open_watched_server()
+        {
+            struct WatchedSftp: public SshSubsystemSftp
+            {
+                    explicit WatchedSftp(TestSftp & test): _test(test) {}
+                    ~WatchedSftp() override
+                    {
+                        auto lock = _test._ended_waitable.guard();
+                        _test._ended = true;
+                        _test._ended_waitable.notify_all();
+                    }
+
+                    TestSftp & _test;
+            };
+
+            _jail = _base.path();
+            _server = std::make_unique<SshServerHelper>("test-sftp-watched");
+            _server->handler.set_subsystem_handler_callback(
+                [this](SshSession *, SshChannel *, std::string_view, bool, const WinSize &) -> ISshSubsystemHandler * {
+                    auto *sftp = new WatchedSftp(*this);
+                    sftp->set_root_path(_jail);
+                    return sftp;
+                });
+            ASSERT_TRUE(_server->start());
+            ASSERT_TRUE(connect_to_test_server(*_server, _session));
+            _client = std::make_unique<SftpPacketClient>(_session);
+            ASSERT_TRUE(_client->open());
+        }
+
+        bool wait_sftp_ended()
+        {
+            return _ended_waitable.wait_for(Duration(time::sec(5)), [this] { return _ended; });
+        }
+
         int set_attributes(std::string_view path, uint32_t flags, const std::string & attributes)
         {
             auto reply = _client->request(SSH_FXP_SETSTAT,
@@ -90,6 +127,9 @@ class TestSftp: public ::testing::Test
 
         TmpDir _base;
         std::string _jail;
+        // outlive the server, whose handlers signal them
+        Waitable _ended_waitable;
+        bool _ended = false;
         std::unique_ptr<SshServerHelper> _server;
         SshSession _session;
         std::unique_ptr<SftpPacketClient> _client;
@@ -764,5 +804,44 @@ TEST_F(TestSftp, test_sftp_partial_packet_leaves_the_server_serving)
 
     EXPECT_TRUE(connected);
     EXPECT_LT(connect_time, Duration(time::sec(2)));
+}
+
+TEST_F(TestSftp, test_sftp_announces_no_extension)
+{
+    ASSERT_NO_FATAL_FAILURE(open_jail("test-sftp-extensions"));
+
+    // openssh renames with posix-rename when it is announced, the server only knows the standard rename
+    EXPECT_EQ(_client->extensions(), "");
+}
+
+TEST_F(TestSftp, test_sftp_ends_with_a_channel_closed_on_a_partial_packet)
+{
+    ASSERT_NO_FATAL_FAILURE(this->open_watched_server());
+    ASSERT_TRUE(_client->send_raw(std::string(3, '\0')));
+
+    _client.reset();
+
+    EXPECT_TRUE(this->wait_sftp_ended());
+}
+
+TEST_F(TestSftp, test_sftp_ends_with_a_channel_closed_before_its_replies)
+{
+    constexpr uint32_t reads_count = 32;
+    constexpr uint32_t read_size = 255 * 1024;
+    ASSERT_NO_FATAL_FAILURE(this->open_watched_server());
+    ASSERT_TRUE(fs::write(fs::combine(_jail, "big.bin"), std::string(read_size, 'x')));
+    const std::string handle = _client->open_file("/big.bin", SSH_FXF_READ);
+    ASSERT_FALSE(handle.empty());
+    // more than the window of the client holds: replies wait
+    for (uint32_t read_idx = 0; read_idx < reads_count; ++read_idx)
+    {
+        ASSERT_TRUE(_client->send_request(
+            SSH_FXP_READ,
+            SftpPacketClient::str(handle) + SftpPacketClient::u64(0) + SftpPacketClient::u32(read_size)));
+    }
+
+    _client.reset();
+
+    EXPECT_TRUE(this->wait_sftp_ended());
 }
 } // namespace test

@@ -84,7 +84,10 @@ bool SftpPacketClient::open()
     if (!this->send(SSH_FXP_INIT, u32(3)))
         return false;
     auto version = this->receive();
-    return version.has_value() && version->type == SSH_FXP_VERSION;
+    if (!version.has_value() || version->type != SSH_FXP_VERSION || version->body.size() < sizeof(uint32_t))
+        return false;
+    _extensions = version->body.substr(sizeof(uint32_t));
+    return true;
 }
 
 bool SftpPacketClient::send_request(uint8_t type, const std::string & payload)

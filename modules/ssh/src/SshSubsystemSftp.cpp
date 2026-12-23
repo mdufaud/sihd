@@ -26,6 +26,7 @@
 
 #include <map>
 
+#include <libssh/callbacks.h>
 #include <libssh/libssh.h>
 #include <libssh/server.h>
 #include <libssh/sftp.h>
@@ -252,6 +253,14 @@ struct SshSubsystemSftp::Impl
         size_t largest_window = 0;
         // sftp_get_client_message spins until a whole packet arrived: only complete ones are read
         size_t ready_packets = 0;
+        // ssh_channel_is_eof stays false while the start of a cut packet is unread
+        bool peer_finished = false;
+        ssh_channel_callbacks_struct channel_callbacks {};
+
+        static void on_peer_eof(ssh_session, ssh_channel, void *userdata)
+        {
+            static_cast<Impl *>(userdata)->peer_finished = true;
+        }
 
         bool do_init();
         void handle_message(sftp_client_message_struct *msg);
@@ -445,6 +454,8 @@ bool SshSubsystemSftp::forward_output()
         }
         _impl_ptr->waiting_message.reset(msg);
     }
+    if (_impl_ptr->peer_finished)
+        this->on_eof();
     return ready;
 }
 
@@ -523,7 +534,17 @@ bool SshSubsystemSftp::on_start(SshChannel *channel, bool has_pty, [[maybe_unuse
         return false;
     }
 
-    // sftp_server_init is NOT called here: it reads SSH_FXP_INIT from the client, deferred to do_init()
+    _impl_ptr->channel_callbacks.userdata = _impl_ptr.get();
+    _impl_ptr->channel_callbacks.channel_eof_function = Impl::on_peer_eof;
+    _impl_ptr->channel_callbacks.channel_close_function = Impl::on_peer_eof;
+    ssh_callbacks_init(&_impl_ptr->channel_callbacks);
+    if (ssh_add_channel_callbacks(ssh_chan, &_impl_ptr->channel_callbacks) != SSH_OK)
+    {
+        SIHD_LOG(error, "SshSubsystemSftp: cannot watch the end of the channel");
+        return false;
+    }
+
+    // the SSH_FXP_INIT of the client is not here yet: do_init() reads it
 
     _impl_ptr->running = true;
     _impl_ptr->initialized = false;
@@ -540,10 +561,24 @@ bool SshSubsystemSftp::Impl::do_init()
     if (!sftp)
         return false;
 
-    int rc = sftp_server_init(sftp);
-    if (rc != SSH_OK)
+    // not sftp_server_init: it leaks the message and announces extensions handle_message does not know
+    const std::unique_ptr<sftp_client_message_struct, ClientMessageFree> init(sftp_get_client_message(sftp));
+    if (init == nullptr || sftp_client_message_get_type(init.get()) != SSH_FXP_INIT)
     {
-        SIHD_LOG(error, "SshSubsystemSftp: failed to init SFTP session: {}", sftp_get_error(sftp));
+        SIHD_LOG(error, "SshSubsystemSftp: the client did not start with SSH_FXP_INIT");
+        running = false;
+        return false;
+    }
+
+    sftp->version = std::min(sftp->client_version, LIBSFTP_VERSION);
+    std::array<uint8_t, packet_length_size + 1 + sizeof(uint32_t)> reply;
+    endian::write_be<uint32_t>(reply.size() - packet_length_size, reply.data(), packet_length_size);
+    reply[packet_length_size] = SSH_FXP_VERSION;
+    endian::write_be<uint32_t>(sftp->version, reply.data() + packet_length_size + 1, sizeof(uint32_t));
+    if (ssh_channel_write(sftp->channel, reply.data(), reply.size()) != static_cast<int>(reply.size()))
+    {
+        SIHD_LOG(error, "SshSubsystemSftp: could not send the version: {}", ssh_get_error(sftp->session));
+        running = false;
         return false;
     }
 
@@ -657,6 +692,7 @@ int SshSubsystemSftp::on_close()
 
     if (_impl_ptr->sftp)
     {
+        ssh_remove_channel_callbacks(_impl_ptr->sftp->channel, &_impl_ptr->channel_callbacks);
         sftp_free(_impl_ptr->sftp);
         _impl_ptr->sftp = nullptr;
         // sftp_free freed the libssh channel: a next channel may get its address

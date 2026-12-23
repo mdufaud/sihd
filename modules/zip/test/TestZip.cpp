@@ -1,4 +1,7 @@
 #include <iostream>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include <fmt/format.h>
 #include <gtest/gtest.h>
@@ -37,6 +40,26 @@ class TestZip: public ::testing::Test
         {
             ZipFile archive(archive_path);
             return archive.add_file(entry_name, "content").has_value() && archive.close().has_value();
+        }
+
+        // the entries keep their content, their headers announce 0 bytes
+        static void declare_empty_entries(const std::string & archive_path)
+        {
+            // offset of the uncompressed size behind the signature of a local, then of a central header
+            const std::vector<std::pair<std::string, size_t>> headers {{"PK\x03\x04", 22}, {"PK\x01\x02", 24}};
+            std::string archive = fs::read_all(archive_path, true).value_or("");
+            for (const auto & [signature, size_offset] : headers)
+            {
+                size_t found = 0;
+                for (size_t pos = archive.find(signature); pos != std::string::npos;
+                     pos = archive.find(signature, pos + 1))
+                {
+                    archive.replace(pos + size_offset, sizeof(uint32_t), sizeof(uint32_t), '\0');
+                    ++found;
+                }
+                ASSERT_EQ(found, 2u);
+            }
+            ASSERT_TRUE(fs::write_binary(archive_path, {archive.data(), archive.size()}).has_value());
         }
 };
 
@@ -170,6 +193,25 @@ TEST_F(TestZip, test_unzip_stops_at_its_limits)
 
     EXPECT_TRUE(sihd::zip::unzip(archive_path, destination, {.max_size = 10, .max_entries = 2}).has_value());
     EXPECT_TRUE(sihd::zip::unzip(archive_path, destination, {.max_size = 0, .max_entries = 0}).has_value());
+}
+
+TEST_F(TestZip, test_unzip_counts_what_it_writes)
+{
+    const TmpDir tmp_dir;
+    const std::string archive_path = fs::combine(tmp_dir.path(), "archive.zip");
+    const std::string destination = fs::combine(tmp_dir.path(), "out");
+    {
+        ZipFile archive(archive_path);
+        ASSERT_TRUE(archive.add_file("a.txt", std::string(96, 'x')).has_value());
+        ASSERT_TRUE(archive.add_file("b.txt", std::string(96, 'x')).has_value());
+        ASSERT_TRUE(archive.close().has_value());
+    }
+    ASSERT_NO_FATAL_FAILURE(declare_empty_entries(archive_path));
+
+    const auto unzipped = sihd::zip::unzip(archive_path, destination, {.max_size = 100});
+
+    ASSERT_FALSE(unzipped.has_value());
+    EXPECT_EQ(unzipped.error().message, "entry 'b.txt' exceeds 4 bytes");
 }
 
 TEST_F(TestZip, test_zip_leaves_the_links_out)

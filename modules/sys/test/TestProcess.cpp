@@ -786,6 +786,21 @@ TEST_F(TestProcess, test_process_bad_cmd)
 #endif
 }
 
+TEST_F(TestProcess, test_process_failed_execution_forgets_the_previous_code)
+{
+    if (os::is_run_by_qemu())
+        GTEST_SKIP() << "qemu breaks posix_spawn exec-failure report";
+    Process proc {helper_path(), "sleep", "0"};
+    ASSERT_TRUE(proc.execute().has_value());
+    ASSERT_TRUE(proc.wait_any().value_or(false));
+    ASSERT_EQ((int)proc.return_code(), 0);
+
+    proc.set_chdir("/does/not/exist");
+
+    EXPECT_FALSE(proc.execute().has_value());
+    EXPECT_EQ((int)proc.return_code(), 255);
+}
+
 TEST_F(TestProcess, test_process_exec_simple)
 {
     auto exit_code = proc::execute(cmd_echo_hello_world());

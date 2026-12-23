@@ -976,6 +976,8 @@ Result<void> Process::execute()
         std_err.borrowed = false;
     }
 
+    // a failed execution must not show the result of the previous child
+    _impl->process_watcher.watch(-1);
     auto executed = this->_do_execute(c_argv);
     // the child ends belong to the child, whether it started or not
     std_in_end.release_child_end(std_in_end.fd_read);

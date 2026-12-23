@@ -182,6 +182,8 @@ class SftpPacketClient
         explicit SftpPacketClient(sihd::ssh::SshSession & session);
 
         bool open();
+        // what the server announces after its version
+        const std::string & extensions() const { return _extensions; }
         std::optional<Packet> request(uint8_t type, const std::string & payload);
         std::optional<Packet> request_path(uint8_t type, std::string_view path);
         std::string open_file(std::string_view path, uint32_t pflags);
@@ -204,6 +206,7 @@ class SftpPacketClient
         sihd::ssh::SshSession & _session;
         sihd::ssh::SshChannel _channel;
         uint32_t _next_id = 1;
+        std::string _extensions;
 };
 
 // a tcp client that never speaks ssh: the server stays in its key exchange with it
