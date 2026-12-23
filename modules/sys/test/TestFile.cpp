@@ -458,6 +458,8 @@ TEST_F(TestFile, test_file_open_options_refuses_misuse)
 
 TEST_F(TestFile, test_file_is_not_inherited_by_a_started_program)
 {
+    if constexpr (build::is_emscripten)
+        GTEST_SKIP() << "no program to start";
     TmpDir tmp_dir;
     ASSERT_TRUE(tmp_dir);
     const std::string path = fs::combine(tmp_dir.path(), "private.txt");

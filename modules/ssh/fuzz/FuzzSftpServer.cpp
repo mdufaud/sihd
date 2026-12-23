@@ -292,12 +292,6 @@ struct Replies
 };
 } // namespace
 
-// libssh 0.12 sftp_server_init() never frees the SSH_FXP_INIT message it reads: one leak per sftp session
-extern "C" const char *__lsan_default_suppressions()
-{
-    return "leak:sftp_make_client_message\n";
-}
-
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     static Context *context = new Context();

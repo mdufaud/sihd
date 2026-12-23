@@ -784,17 +784,11 @@ TEST_F(TestDBusMessage, test_append_on_a_sent_message_is_refused)
         GTEST_SKIP() << "no dbus-daemon";
     PrivateDBus bus;
     ASSERT_TRUE(bus.start());
-    GTEST_FLAG_SET(death_test_style, "fast");
+    Connection connection;
+    ASSERT_TRUE(connection.open(bus.address()).has_value());
+    ASSERT_TRUE(_message.send(connection).has_value());
 
-    EXPECT_EXIT(
-        {
-            Connection connection;
-            const bool sent = connection.open(bus.address()).has_value() && _message.send(connection).has_value();
-            const bool refused = !_message.add("late").has_value();
-            std::_Exit(sent && refused ? 0 : 1);
-        },
-        ::testing::ExitedWithCode(0),
-        "");
+    EXPECT_FALSE(_message.add("late").has_value());
 }
 
 TEST_F(TestDBusMessage, test_call_with_a_negative_timeout_waits_for_the_reply)
@@ -803,24 +797,13 @@ TEST_F(TestDBusMessage, test_call_with_a_negative_timeout_waits_for_the_reply)
         GTEST_SKIP() << "no dbus-daemon";
     PrivateDBus bus;
     ASSERT_TRUE(bus.start());
-    GTEST_FLAG_SET(death_test_style, "fast");
+    Connection connection;
+    ASSERT_TRUE(connection.open(bus.address()).has_value());
+    Message request;
+    ASSERT_TRUE(request.method_call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetId")
+                    .has_value());
 
-    EXPECT_EXIT(
-        {
-            Connection connection;
-            Message request;
-            const bool built = connection.open(bus.address()).has_value()
-                               && request
-                                      .method_call("org.freedesktop.DBus",
-                                                   "/org/freedesktop/DBus",
-                                                   "org.freedesktop.DBus",
-                                                   "GetId")
-                                      .has_value();
-            const bool replied = built && request.call(connection, Duration(time::sec(-1))).has_value();
-            std::_Exit(replied ? 0 : 1);
-        },
-        ::testing::ExitedWithCode(0),
-        "");
+    EXPECT_TRUE(request.call(connection, Duration(time::sec(-1))).has_value());
 }
 
 TEST_F(TestDBusMessage, test_send_refuses_an_abandoned_message)
