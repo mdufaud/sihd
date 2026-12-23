@@ -1,5 +1,4 @@
 #include <filesystem>
-#include <thread>
 
 #include <gtest/gtest.h>
 #include <libssh/sftp.h>
@@ -31,6 +30,8 @@ SIHD_LOGGER;
 using namespace sihd::ssh;
 using namespace sihd::util;
 using namespace sihd::sys;
+
+constexpr uint32_t full_read_size = 255 * 1024;
 
 class TestSftp: public ::testing::Test
 {
@@ -73,6 +74,20 @@ class TestSftp: public ::testing::Test
                         _test._ended_waitable.notify_all();
                     }
 
+                    bool forward_output() override
+                    {
+                        const bool ret = SshSubsystemSftp::forward_output();
+                        // closed by a reply that ended the session
+                        const auto raw_channel = static_cast<ssh_channel>(this->channel()->channel());
+                        if (raw_channel != nullptr && ssh_channel_window_size(raw_channel) < full_read_size)
+                        {
+                            auto lock = _test._ended_waitable.guard();
+                            _test._window_full = true;
+                            _test._ended_waitable.notify_all();
+                        }
+                        return ret;
+                    }
+
                     TestSftp & _test;
             };
 
@@ -93,6 +108,12 @@ class TestSftp: public ::testing::Test
         bool wait_sftp_ended()
         {
             return _ended_waitable.wait_for(Duration(time::sec(5)), [this] { return _ended; });
+        }
+
+        // the server cannot send one more whole read
+        bool wait_window_full()
+        {
+            return _ended_waitable.wait_for(Duration(time::sec(5)), [this] { return _window_full; });
         }
 
         int set_attributes(std::string_view path, uint32_t flags, const std::string & attributes)
@@ -130,6 +151,7 @@ class TestSftp: public ::testing::Test
         // outlive the server, whose handlers signal them
         Waitable _ended_waitable;
         bool _ended = false;
+        bool _window_full = false;
         std::unique_ptr<SshServerHelper> _server;
         SshSession _session;
         std::unique_ptr<SftpPacketClient> _client;
@@ -690,8 +712,8 @@ TEST_F(TestSftp, test_sftp_transfers_report_a_full_device)
 TEST_F(TestSftp, test_sftp_replies_stay_whole_when_the_client_is_slow)
 {
     constexpr uint32_t reads_count = 16;
-    constexpr uint32_t read_size = 255 * 1024;
-    ASSERT_NO_FATAL_FAILURE(open_jail("test-sftp-slow-client"));
+    constexpr uint32_t read_size = full_read_size;
+    ASSERT_NO_FATAL_FAILURE(this->open_watched_server());
     ASSERT_TRUE(fs::write(fs::combine(_jail, "big.bin"), std::string(reads_count * read_size, 'x')));
     const std::string handle = _client->open_file("/big.bin", SSH_FXF_READ);
     ASSERT_FALSE(handle.empty());
@@ -702,8 +724,7 @@ TEST_F(TestSftp, test_sftp_replies_stay_whole_when_the_client_is_slow)
                                           SftpPacketClient::str(handle) + SftpPacketClient::u64(read_idx * read_size)
                                               + SftpPacketClient::u32(read_size)));
     }
-    // the server answers until the window of the client is full
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    ASSERT_TRUE(this->wait_window_full());
 
     for (uint32_t read_idx = 0; read_idx < reads_count; ++read_idx)
     {
@@ -827,7 +848,7 @@ TEST_F(TestSftp, test_sftp_ends_with_a_channel_closed_on_a_partial_packet)
 TEST_F(TestSftp, test_sftp_ends_with_a_channel_closed_before_its_replies)
 {
     constexpr uint32_t reads_count = 32;
-    constexpr uint32_t read_size = 255 * 1024;
+    constexpr uint32_t read_size = full_read_size;
     ASSERT_NO_FATAL_FAILURE(this->open_watched_server());
     ASSERT_TRUE(fs::write(fs::combine(_jail, "big.bin"), std::string(read_size, 'x')));
     const std::string handle = _client->open_file("/big.bin", SSH_FXF_READ);
@@ -839,8 +860,7 @@ TEST_F(TestSftp, test_sftp_ends_with_a_channel_closed_before_its_replies)
             SSH_FXP_READ,
             SftpPacketClient::str(handle) + SftpPacketClient::u64(0) + SftpPacketClient::u32(read_size)));
     }
-    // the server answers until the window of the client is full
-    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    ASSERT_TRUE(this->wait_window_full());
 
     _client.reset();
 

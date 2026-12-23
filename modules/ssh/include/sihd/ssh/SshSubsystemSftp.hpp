@@ -79,12 +79,16 @@ class SshSubsystemSftp: public ISshSubsystemHandler
                 static OpResult error(uint32_t code, const std::string & msg = "");
         };
 
+        static constexpr size_t default_max_open_handles = 256;
+
         SshSubsystemSftp();
         ~SshSubsystemSftp() override;
 
         void set_root_path(std::string_view path);
         // false by default: a change of owner is refused with a permission denied
         void set_allow_chown(bool active);
+        // files and directories open at once; 0 means no limit
+        void set_max_open_handles(size_t count);
 
         bool on_start(SshChannel *channel, bool has_pty, const WinSize & winsize) override;
         int on_data(const void *data, size_t len) override;

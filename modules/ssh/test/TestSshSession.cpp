@@ -110,20 +110,6 @@ TEST_F(TestSshSession, test_sshsession_checks_the_host_against_known_hosts)
     EXPECT_TRUE(accepted.check_hostkey().has_value());
 }
 
-TEST_F(TestSshSession, test_sshsession_channel_outlives_its_session)
-{
-    auto test_server = make_test_server("test-sshsession-outlived");
-    ASSERT_NE(test_server, nullptr);
-    SshSession session;
-    ASSERT_TRUE(connect_to_test_server(*test_server, session));
-    SshChannel channel;
-    ASSERT_TRUE(session.make_channel_session(channel).has_value());
-
-    ASSERT_TRUE(session.new_session().has_value());
-
-    EXPECT_FALSE(channel.is_open());
-}
-
 TEST_F(TestSshSession, test_sshsession_auth_key)
 {
     SshKey client_pubkey;
@@ -140,13 +126,7 @@ TEST_F(TestSshSession, test_sshsession_auth_key)
     ASSERT_GT(port, 0);
 
     SshSession session;
-    ASSERT_TRUE(session
-                    .fast_connect({.user = "testuser",
-                                   .host = "127.0.0.1",
-                                   .port = port,
-                                   .process_config = false,
-                                   .accept_unknown_host = true})
-                    .has_value());
+    ASSERT_TRUE(session.fast_connect(local_connect_options(port)).has_value());
     EXPECT_TRUE(session.connected());
 
     auto auth = session.auth_key_file(CLIENT_KEY_PATH);

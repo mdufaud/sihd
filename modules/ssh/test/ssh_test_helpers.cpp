@@ -38,14 +38,15 @@ std::string big_endian(T value)
 
 } // namespace
 
+sihd::ssh::SshSession::ConnectOptions local_connect_options(int port, const char *user)
+{
+    return {.user = user, .host = "127.0.0.1", .port = port, .process_config = false, .accept_unknown_host = true};
+}
+
 bool connect_without_auth(const SshServerHelper & server, sihd::ssh::SshSession & session, const char *user)
 {
     // process_config=false: ignore ~/.ssh/config (proxy) for localhost tests
-    if (SIHD_UNEXPECTED_LOG(session.fast_connect({.user = user,
-                                                  .host = "127.0.0.1",
-                                                  .port = server.port,
-                                                  .process_config = false,
-                                                  .accept_unknown_host = true})))
+    if (SIHD_UNEXPECTED_LOG(session.fast_connect(local_connect_options(server.port, user))))
         return false;
     return session.connected();
 }

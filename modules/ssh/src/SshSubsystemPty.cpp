@@ -4,7 +4,6 @@
 #include <sihd/util/Array.hpp>
 #include <sihd/util/Logger.hpp>
 
-#include "channel_input.hpp"
 #include "channel_output.hpp"
 
 using namespace sihd::util;
@@ -47,6 +46,11 @@ void SshSubsystemPty::set_env(const std::string & name, const std::string & valu
 void SshSubsystemPty::set_working_directory(std::string_view path)
 {
     _working_dir = path;
+}
+
+void SshSubsystemPty::set_max_pending_input(size_t size)
+{
+    _max_pending_input = size;
 }
 
 bool SshSubsystemPty::on_start(SshChannel *channel, bool has_pty, const WinSize & winsize)
@@ -126,7 +130,7 @@ void SshSubsystemPty::drain_pending_input()
 
 bool SshSubsystemPty::accepts_data() const
 {
-    return _pending_in.size() < max_pending_input;
+    return _max_pending_input == 0 || _pending_in.size() < _max_pending_input;
 }
 
 int SshSubsystemPty::on_data(const void *data, size_t len)

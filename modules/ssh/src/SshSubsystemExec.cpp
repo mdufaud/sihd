@@ -7,7 +7,6 @@
 #include <sihd/util/Splitter.hpp>
 #include <sihd/util/build.hpp>
 
-#include "channel_input.hpp"
 #include "channel_output.hpp"
 
 using namespace sihd::util;
@@ -69,6 +68,11 @@ void SshSubsystemExec::set_env(const std::string & name, const std::string & val
 void SshSubsystemExec::set_working_directory(std::string_view path)
 {
     _working_dir = path;
+}
+
+void SshSubsystemExec::set_max_pending_input(size_t size)
+{
+    _max_pending_input = size;
 }
 
 bool SshSubsystemExec::on_start(SshChannel *channel, bool has_pty, const WinSize & winsize)
@@ -160,7 +164,7 @@ bool SshSubsystemExec::start_process_mode()
 
 bool SshSubsystemExec::accepts_data() const
 {
-    return _process.stdin_pending() < max_pending_input;
+    return _max_pending_input == 0 || _process.stdin_pending() < _max_pending_input;
 }
 
 int SshSubsystemExec::on_data(const void *data, size_t len)

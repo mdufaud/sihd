@@ -2,7 +2,6 @@
 
 #include <sihd/ssh/SshKey.hpp>
 #include <sihd/ssh/utils.hpp>
-#include <sihd/sys/File.hpp>
 #include <sihd/sys/fs.hpp>
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/Result.hpp>
@@ -158,22 +157,12 @@ Result<void> SshKey::export_privkey_file(ZStringView path, const char *passphras
     if (_impl_ptr->ssh_key_ptr == nullptr || !this->is_private())
         return std::unexpected(Error(not_initialized, "cannot export - no private key available"));
 
-    // owner-only temp renamed over the target: libssh keeps the mode of the file it fills
-    File file;
-    auto opened = file.open_tmp(fmt::format("{}.", path), true);
-    SIHD_UNEXPECTED_RETURN(opened);
-    const std::string tmp_path = file.path();
-    SIHD_UNEXPECTED_LOG(file.close());
-
-    Result<void> exported;
-    if (ssh_pki_export_privkey_file(_impl_ptr->ssh_key_ptr, passphrase, nullptr, nullptr, tmp_path.c_str()) != SSH_OK)
-        exported = std::unexpected(Error(io_error, "could not export private key to '{}'", path));
-    else
-        exported = fs::rename(tmp_path, path);
-
-    if (!exported)
-        (void)fs::remove_file(tmp_path);
-    return exported;
+    char *pem_ptr = nullptr;
+    if (ssh_pki_export_privkey_base64(_impl_ptr->ssh_key_ptr, passphrase, nullptr, nullptr, &pem_ptr) != SSH_OK)
+        return std::unexpected(Error(io_error, "could not export private key to '{}'", path));
+    auto saved = fs::write_private(std::string(path.view()), pem_ptr);
+    ssh_string_free_char(pem_ptr);
+    return saved;
 }
 
 KeyType SshKey::type_from_name(ZStringView name)

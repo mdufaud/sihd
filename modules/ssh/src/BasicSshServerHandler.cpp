@@ -535,7 +535,8 @@ void BasicSshServerHandler::on_poll([[maybe_unused]] SshServer *server)
 
         std::lock_guard<std::mutex> lock(_sessions_mtx);
         _channel_index.erase(channel);
-        _sessions[session].channels.erase(channel);
+        if (auto session_it = _sessions.find(session); session_it != _sessions.end())
+            session_it->second.channels.erase(channel);
     }
 }
 

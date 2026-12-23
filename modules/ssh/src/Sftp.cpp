@@ -15,7 +15,6 @@
 #include <sihd/util/fmt.hpp>
 #include <sihd/util/str.hpp>
 
-#include "SessionMember.hpp"
 #include "ssh_error.hpp"
 
 #ifndef SIHD_SSH_SFTP_BUFSIZE
@@ -78,22 +77,11 @@ struct Sftp::Impl
 {
         ssh_session_struct *ssh_session_ptr {nullptr};
         sftp_session_struct *sftp_session_ptr {nullptr};
-        SessionMember session_member;
-
-        explicit Impl(Sftp *sftp):
-            session_member([this, sftp](SessionEnd end) {
-                sftp->close();
-                if (end == SessionEnd::freed)
-                    ssh_session_ptr = nullptr;
-            })
-        {
-        }
 };
 
-Sftp::Sftp(void *session): _impl_ptr(std::make_unique<Impl>(this))
+Sftp::Sftp(void *session): _impl_ptr(std::make_unique<Impl>())
 {
     _impl_ptr->ssh_session_ptr = static_cast<ssh_session_struct *>(session);
-    _impl_ptr->session_member.join(_impl_ptr->ssh_session_ptr);
     SIHD_UNEXPECTED_LOG(utils::init());
 }
 
@@ -297,10 +285,7 @@ Result<std::vector<SftpAttribute>> Sftp::list_dir(ZStringView path)
             continue;
         // a name is one component: a caller that joins it to a local path would leave its directory
         if (strpbrk(attr->name, build::is_windows ? "/\\" : "/") != nullptr)
-        {
-            SIHD_LOG(warning, "Sftp: ignored the invalid file name '{}'", str::escape_control(attr->name));
             continue;
-        }
         list.emplace_back(attr->name, attr->type, attr->size);
     }
     if (sftp_dir_eof(dir.get()) != 1)

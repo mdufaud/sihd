@@ -20,7 +20,6 @@
 #include <sihd/util/fmt.hpp>
 #include <sihd/util/str.hpp>
 
-#include "SessionMember.hpp"
 #include "ssh_error.hpp"
 #include "ssh_socket.hpp"
 
@@ -483,13 +482,11 @@ Result<void> SshSession::known_hosts(std::string & hosts)
 
 void SshSession::disconnect()
 {
-    SessionMember::end_session(_impl_ptr->ssh_session_ptr, SessionEnd::disconnected);
     ssh_disconnect(_impl_ptr->ssh_session_ptr);
 }
 
 void SshSession::silent_disconnect()
 {
-    SessionMember::end_session(_impl_ptr->ssh_session_ptr, SessionEnd::disconnected);
     ssh_silent_disconnect(_impl_ptr->ssh_session_ptr);
 }
 
@@ -507,7 +504,6 @@ void SshSession::delete_session()
     if (_impl_ptr->ssh_session_ptr != nullptr)
     {
         this->disconnect();
-        SessionMember::end_session(_impl_ptr->ssh_session_ptr, SessionEnd::freed);
         ssh_free(_impl_ptr->ssh_session_ptr);
         _impl_ptr->ssh_session_ptr = nullptr;
         _impl_ptr->auth_none_once = false;

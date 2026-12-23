@@ -94,6 +94,13 @@ struct SshServerHelper
 
         bool start(const char *user = "testuser", const char *password = "testpass")
         {
+            return this->start_with(handler, user, password);
+        }
+
+        bool start_with(sihd::ssh::BasicSshServerHandler & handler,
+                        const char *user = "testuser",
+                        const char *password = "testpass")
+        {
             handler.add_allowed_user(user, password);
 
             handler.set_exec_handler_callback(
@@ -155,6 +162,8 @@ inline std::unique_ptr<SshServerHelper> make_test_server_with_sftp(std::string_v
         return nullptr;
     return server;
 }
+
+sihd::ssh::SshSession::ConnectOptions local_connect_options(int port, const char *user = "testuser");
 
 bool connect_without_auth(const SshServerHelper & server,
                           sihd::ssh::SshSession & session,

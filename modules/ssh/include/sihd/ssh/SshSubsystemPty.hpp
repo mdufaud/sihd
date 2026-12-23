@@ -22,6 +22,8 @@ namespace sihd::ssh
 class SshSubsystemPty: public ISshSubsystemHandler
 {
     public:
+        static constexpr size_t default_max_pending_input = 1024 * 1024;
+
         SshSubsystemPty();
         ~SshSubsystemPty() override;
 
@@ -31,6 +33,8 @@ class SshSubsystemPty: public ISshSubsystemHandler
         void set_args(std::vector<std::string> args);
         void set_env(const std::string & name, const std::string & value);
         void set_working_directory(std::string_view path);
+        // input not read yet past which the client waits; 0 means no limit
+        void set_max_pending_input(size_t size);
 
         bool on_start(SshChannel *channel, bool has_pty, const WinSize & winsize) override;
         bool accepts_data() const override;
@@ -55,6 +59,7 @@ class SshSubsystemPty: public ISshSubsystemHandler
         std::vector<std::string> _args;
         std::vector<std::pair<std::string, std::string>> _env;
         std::string _working_dir;
+        size_t _max_pending_input = default_max_pending_input;
 
         // Buffered client input not yet accepted by the PTY (partial write)
         std::string _pending_in;

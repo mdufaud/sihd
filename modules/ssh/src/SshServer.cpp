@@ -12,7 +12,9 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <memory>
 #include <span>
+#include <stdexcept>
 #include <unordered_map>
 #include <vector>
 
@@ -46,8 +48,6 @@ SIHD_LOGGER;
 namespace
 {
 
-constexpr int max_auth_attempts = 3;
-constexpr size_t max_channels_per_session = 256;
 constexpr size_t channel_read_size = 32 * 1024;
 // a listen socket that cannot accept (no descriptor left) stays readable: it is left alone meanwhile
 constexpr auto accept_retry_delay = std::chrono::milliseconds(500);
@@ -61,7 +61,8 @@ constexpr std::array<std::string_view, 4> satisfied_key_options = {
 
 struct ChannelData
 {
-        SshChannel *wrapper;
+        // frees the libssh channel, unless detached
+        std::unique_ptr<SshChannel> wrapper;
         bool has_pty;
         WinSize winsize;
         struct ssh_channel_callbacks_struct callbacks;
@@ -76,7 +77,9 @@ struct SessionData
         SshServer *server;
         SshSession *session;
         std::vector<std::unique_ptr<ChannelData>> channels;
-        int auth_attempts;
+        size_t auth_attempts;
+        size_t max_auth_attempts;
+        size_t max_channels;
         bool authenticated;
         std::chrono::steady_clock::time_point auth_deadline;
         // path of the file, read at each attempt like sshd: an edit applies to the next client
@@ -85,9 +88,11 @@ struct SessionData
         // Callback structs must persist for the lifetime of the session
         struct ssh_server_callbacks_struct server_callbacks;
 
+        bool has_spent_attempts() const { return max_auth_attempts > 0 && auth_attempts >= max_auth_attempts; }
+
         bool has_failed_auth(std::chrono::steady_clock::time_point now) const
         {
-            return !authenticated && (auth_attempts >= max_auth_attempts || now >= auth_deadline);
+            return !authenticated && (this->has_spent_attempts() || now >= auth_deadline);
         }
 
         ChannelData *find_channel(ssh_channel raw_channel)
@@ -104,7 +109,7 @@ struct SessionData
         {
             for (auto & ch : channels)
             {
-                if (ch && ch->wrapper == wrapper)
+                if (ch && ch->wrapper.get() == wrapper)
                     return ch.get();
             }
             return nullptr;
@@ -153,7 +158,7 @@ int callback_auth_password(ssh_session session, const char *user, const char *pa
         return SSH_AUTH_DENIED;
     }
 
-    if (data->auth_attempts >= max_auth_attempts)
+    if (data->has_spent_attempts())
         return SSH_AUTH_DENIED;
     data->auth_attempts++;
 
@@ -241,7 +246,7 @@ int callback_auth_pubkey(ssh_session session,
     if (data->server->server_handler() == nullptr)
         return SSH_AUTH_DENIED;
 
-    if (data->auth_attempts >= max_auth_attempts)
+    if (data->has_spent_attempts())
         return SSH_AUTH_DENIED;
     data->auth_attempts++;
 
@@ -260,12 +265,21 @@ int callback_auth_pubkey(ssh_session session,
     return SSH_AUTH_DENIED;
 }
 
+bool is_closed(const ChannelData & channel)
+{
+    const auto raw_channel = static_cast<ssh_channel>(channel.wrapper->channel());
+    return raw_channel == nullptr || ssh_channel_is_closed(raw_channel) != 0;
+}
+
 ssh_channel callback_channel_open(ssh_session session, void *userdata)
 {
     auto *data = static_cast<SessionData *>(userdata);
-    if (data->channels.size() >= max_channels_per_session)
+    // a handler can hold a closed channel as long as it wants: only the open ones count
+    const auto open_count = std::ranges::count_if(data->channels,
+                                                  [](const auto & channel) { return !is_closed(*channel); });
+    if (data->max_channels > 0 && static_cast<size_t>(open_count) >= data->max_channels)
     {
-        SIHD_LOG(warning, "SshServer: channel refused, the session has {} channels", data->channels.size());
+        SIHD_LOG(warning, "SshServer: channel refused, the session has {} open channels", open_count);
         return nullptr;
     }
 
@@ -274,7 +288,7 @@ ssh_channel callback_channel_open(ssh_session session, void *userdata)
         return nullptr;
 
     auto ch_data = std::make_unique<ChannelData>();
-    ch_data->wrapper = new SshChannel(raw_channel);
+    ch_data->wrapper = std::make_unique<SshChannel>(raw_channel);
     ch_data->wrapper->set_userdata(data);
     ch_data->has_pty = false;
     ch_data->winsize = {};
@@ -293,15 +307,11 @@ ssh_channel callback_channel_open(ssh_session session, void *userdata)
 
     if (data->server->server_handler())
     {
-        bool allowed = data->server->server_handler()->on_channel_open(data->server, data->session, ch_data->wrapper);
+        bool allowed = data->server->server_handler()->on_channel_open(data->server,
+                                                                       data->session,
+                                                                       ch_data->wrapper.get());
         if (!allowed)
-        {
-            // ~SshChannel frees the channel; detach so we free it exactly once.
-            ch_data->wrapper->detach();
-            delete ch_data->wrapper;
-            ssh_channel_free(raw_channel);
             return nullptr;
-        }
     }
 
     data->channels.push_back(std::move(ch_data));
@@ -343,7 +353,7 @@ int callback_channel_pty_request(ssh_session session,
     {
         bool allowed = data->server->server_handler()->on_channel_request_pty(data->server,
                                                                               data->session,
-                                                                              ch_data->wrapper,
+                                                                              ch_data->wrapper.get(),
                                                                               term ? term : "",
                                                                               ws);
         return allowed ? SSH_OK : SSH_ERROR;
@@ -375,7 +385,7 @@ int callback_channel_pty_resize(ssh_session session,
     {
         data->server->server_handler()->on_channel_pty_resize(data->server,
                                                               data->session,
-                                                              ch_data->wrapper,
+                                                              ch_data->wrapper.get(),
                                                               ch_data->winsize);
     }
     return SSH_OK;
@@ -394,7 +404,7 @@ int callback_channel_shell_request(ssh_session session, ssh_channel channel, voi
     {
         bool allowed = data->server->server_handler()->on_channel_request_shell(data->server,
                                                                                 data->session,
-                                                                                ch_data->wrapper);
+                                                                                ch_data->wrapper.get());
         return allowed ? SSH_OK : SSH_ERROR;
     }
     return SSH_ERROR;
@@ -413,7 +423,7 @@ int callback_channel_exec_request(ssh_session session, ssh_channel channel, cons
     {
         bool allowed = data->server->server_handler()->on_channel_request_exec(data->server,
                                                                                data->session,
-                                                                               ch_data->wrapper,
+                                                                               ch_data->wrapper.get(),
                                                                                command ? command : "");
         return allowed ? SSH_OK : SSH_ERROR;
     }
@@ -435,7 +445,7 @@ int callback_channel_subsystem_request([[maybe_unused]] ssh_session session,
     {
         bool allowed = data->server->server_handler()->on_channel_request_subsystem(data->server,
                                                                                     data->session,
-                                                                                    ch_data->wrapper,
+                                                                                    ch_data->wrapper.get(),
                                                                                     subsystem ? subsystem : "");
         return allowed ? SSH_OK : SSH_ERROR;
     }
@@ -458,15 +468,15 @@ int callback_channel_data([[maybe_unused]] ssh_session session,
     ISshServerHandler *handler = data->server->server_handler();
     if (handler == nullptr)
         return len;
-    if (ch_data->has_unread_data || !handler->accepts_channel_data(ch_data->wrapper))
+    if (ch_data->has_unread_data || !handler->accepts_channel_data(ch_data->wrapper.get()))
     {
         // only the main stream feeds a handler: what a client sends as stderr meanwhile is dropped
         ch_data->has_unread_data = ch_data->has_unread_data || is_stderr == 0;
         return is_stderr != 0 ? static_cast<int>(len) : 0;
     }
-    handler->on_channel_data(data->server, data->session, ch_data->wrapper, data_buf, len, is_stderr != 0);
+    handler->on_channel_data(data->server, data->session, ch_data->wrapper.get(), data_buf, len, is_stderr != 0);
     // a handler reading the channel itself (sftp) only saw the buffer: the bytes stay for its ssh_channel_read
-    if (handler->channel_bypasses_data_callback(ch_data->wrapper))
+    if (handler->channel_bypasses_data_callback(ch_data->wrapper.get()))
         return 0;
     return len;
 }
@@ -501,6 +511,8 @@ struct SshServer::Impl
         int kex_timeout_sec;
         Duration auth_timeout = SshServer::default_auth_timeout;
         size_t max_sessions = SshServer::default_max_sessions;
+        size_t max_auth_attempts = SshServer::default_max_auth_attempts;
+        size_t max_channels = SshServer::default_max_channels;
         bool is_full = false;
         std::chrono::steady_clock::time_point next_accept;
 
@@ -539,7 +551,6 @@ struct SshServer::Impl
                         if (ch_data && ch_data->wrapper)
                         {
                             ch_data->wrapper->detach();
-                            delete ch_data->wrapper;
                         }
                     }
                     data->channels.clear();
@@ -672,6 +683,8 @@ struct SshServer::Impl
                                                                    .session = session_wrapper.get(),
                                                                    .channels = {},
                                                                    .auth_attempts = 0,
+                                                                   .max_auth_attempts = max_auth_attempts,
+                                                                   .max_channels = max_channels,
                                                                    .authenticated = false,
                                                                    .auth_deadline = {},
                                                                    .authorized_keys = authorized_keys,
@@ -767,7 +780,6 @@ struct SshServer::Impl
                         {
                             // Detach first - libssh already freed the channel when session closed
                             ch_data->wrapper->detach();
-                            delete ch_data->wrapper;
                         }
                     }
                     it->second->channels.clear();
@@ -819,7 +831,7 @@ struct SshServer::Impl
         {
             ISshServerHandler *handler = server->server_handler();
             std::array<char, channel_read_size> buffer;
-            while (channel.has_unread_data && handler->accepts_channel_data(channel.wrapper))
+            while (channel.has_unread_data && handler->accepts_channel_data(channel.wrapper.get()))
             {
                 const int size = ssh_channel_read_nonblocking(static_cast<ssh_channel>(channel.wrapper->channel()),
                                                               buffer.data(),
@@ -828,7 +840,7 @@ struct SshServer::Impl
                 if (size <= 0)
                     channel.has_unread_data = false;
                 else
-                    handler->on_channel_data(server, data.session, channel.wrapper, buffer.data(), size, false);
+                    handler->on_channel_data(server, data.session, channel.wrapper.get(), buffer.data(), size, false);
             }
         }
 
@@ -856,17 +868,13 @@ struct SshServer::Impl
                 for (size_t i = data->channels.size(); i > 0; --i)
                 {
                     std::unique_ptr<ChannelData> & channel = data->channels[i - 1];
-                    const auto raw_channel = static_cast<ssh_channel>(channel->wrapper->channel());
-                    const bool is_closed = raw_channel == nullptr || ssh_channel_is_closed(raw_channel) != 0;
-                    if (is_closed
-                        && server->server_handler()->on_channel_closed(server, data->session, channel->wrapper))
+                    if (is_closed(*channel)
+                        && server->server_handler()->on_channel_closed(server, data->session, channel->wrapper.get()))
                     {
                         closed.push_back(std::move(channel));
                         data->channels.erase(data->channels.begin() + static_cast<ptrdiff_t>(i - 1));
                     }
                 }
-                for (const auto & channel : closed)
-                    delete channel->wrapper;
             }
             return is_active;
         }
@@ -1028,18 +1036,35 @@ Result<void> SshServer::set_kex_timeout(int seconds)
 
 Result<void> SshServer::set_auth_timeout(Duration timeout)
 {
-    if (this->is_running())
-        return std::unexpected(Error(ErrorCode::not_initialized, "cannot change auth timeout while running"));
+    this->_check_not_running("auth timeout");
+    if (timeout < 0)
+        return std::unexpected(Error(ErrorCode::invalid_argument, "the auth timeout cannot be negative"));
     _impl_ptr->auth_timeout = timeout;
     return {};
 }
 
-Result<void> SshServer::set_max_sessions(size_t count)
+void SshServer::set_max_sessions(size_t count)
+{
+    this->_check_not_running("max sessions");
+    _impl_ptr->max_sessions = count;
+}
+
+void SshServer::set_max_auth_attempts(size_t count)
+{
+    this->_check_not_running("max auth attempts");
+    _impl_ptr->max_auth_attempts = count;
+}
+
+void SshServer::set_max_channels(size_t count)
+{
+    this->_check_not_running("max channels");
+    _impl_ptr->max_channels = count;
+}
+
+void SshServer::_check_not_running(std::string_view setting) const
 {
     if (this->is_running())
-        return std::unexpected(Error(ErrorCode::not_initialized, "cannot change max sessions while running"));
-    _impl_ptr->max_sessions = count;
-    return {};
+        throw std::logic_error(fmt::format("SshServer: cannot change {} while running", setting));
 }
 
 void SshServer::set_server_handler(ISshServerHandler *handler)

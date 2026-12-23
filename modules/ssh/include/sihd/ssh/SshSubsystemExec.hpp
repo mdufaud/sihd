@@ -30,6 +30,8 @@ class SshSubsystemExec: public ISshSubsystemHandler
             Direct
         };
 
+        static constexpr size_t default_max_pending_input = 1024 * 1024;
+
         explicit SshSubsystemExec(std::string_view command);
         ~SshSubsystemExec() override;
 
@@ -38,6 +40,8 @@ class SshSubsystemExec: public ISshSubsystemHandler
         void set_parse_mode(ParseMode mode);
         void set_env(const std::string & name, const std::string & value);
         void set_working_directory(std::string_view path);
+        // input not read yet past which the client waits; 0 means no limit
+        void set_max_pending_input(size_t size);
 
         const std::string & command() const;
 
@@ -65,6 +69,7 @@ class SshSubsystemExec: public ISshSubsystemHandler
         std::string _command;
         std::string _shell;
         std::string _working_dir;
+        size_t _max_pending_input = default_max_pending_input;
         ParseMode _parse_mode;
         bool _fork_mode;
         bool _started;

@@ -86,7 +86,6 @@ size_t complete_packets(const uint8_t *data, size_t len)
 constexpr uint32_t max_read_length = 256 * 1024 - 1024;
 // a whole directory in one NAME packet outgrows the 256 KiB an OpenSSH client accepts
 constexpr size_t max_readdir_entries = 100;
-constexpr size_t max_open_handles = 256;
 // type, id, lengths and attributes around the names or the data of a reply
 constexpr size_t reply_overhead = 128;
 // the setuid, setgid and sticky bits stay with the owner of the server
@@ -246,6 +245,7 @@ struct SshSubsystemSftp::Impl
         bool closed = false;
         std::string root_path;
         bool allow_chown = false;
+        size_t max_open_handles = SshSubsystemSftp::default_max_open_handles;
         uint64_t next_handle_id = 1;
         std::map<std::string, OpenHandle> handles;
         // its reply is larger than the window the client left
@@ -514,6 +514,11 @@ void SshSubsystemSftp::set_root_path(std::string_view path)
 void SshSubsystemSftp::set_allow_chown(bool active)
 {
     _impl_ptr->allow_chown = active;
+}
+
+void SshSubsystemSftp::set_max_open_handles(size_t count)
+{
+    _impl_ptr->max_open_handles = count;
 }
 
 bool SshSubsystemSftp::on_start(SshChannel *channel, bool has_pty, [[maybe_unused]] const WinSize & winsize)
@@ -1335,7 +1340,7 @@ OpenHandle *SshSubsystemSftp::Impl::find_handle(sftp_client_message_struct *msg)
 
 void SshSubsystemSftp::Impl::reply_new_handle(sftp_client_message_struct *msg, OpenHandle && opened)
 {
-    if (handles.size() >= max_open_handles)
+    if (max_open_handles > 0 && handles.size() >= max_open_handles)
     {
         reply_status(msg, SSH_FX_FAILURE, "Too many open handles");
         return;

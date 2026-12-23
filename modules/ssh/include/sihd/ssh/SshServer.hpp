@@ -30,6 +30,8 @@ class SshServer: public sihd::util::Named,
         static constexpr int default_kex_timeout_sec = 10;
         static constexpr sihd::util::Duration default_auth_timeout = std::chrono::seconds(30);
         static constexpr size_t default_max_sessions = 100;
+        static constexpr size_t default_max_auth_attempts = 3;
+        static constexpr size_t default_max_channels = 256;
 
         sihd::util::Result<void> set_port(int port);
         sihd::util::Result<void> set_bind_address(std::string_view addr);
@@ -41,10 +43,14 @@ class SshServer: public sihd::util::Named,
         sihd::util::Result<void> set_verbosity(int level);
         // a client still in its key exchange past these seconds is dropped
         sihd::util::Result<void> set_kex_timeout(int seconds);
-        // a client not authenticated past it is dropped, as after its third failure; 0 disables
+        // a client not authenticated past it is dropped; 0 disables, a negative one is refused
         sihd::util::Result<void> set_auth_timeout(sihd::util::Duration timeout);
         // clients connected at once, authenticated or not: the next ones are closed at once; 0 means no limit
-        sihd::util::Result<void> set_max_sessions(size_t count);
+        void set_max_sessions(size_t count);
+        // a client is dropped after this many refused attempts; 0 means no limit
+        void set_max_auth_attempts(size_t count);
+        // channels open at once in one session; 0 means no limit
+        void set_max_channels(size_t count);
 
         void set_server_handler(ISshServerHandler *handler);
         ISshServerHandler *server_handler() const;
@@ -58,6 +64,8 @@ class SshServer: public sihd::util::Named,
         bool on_stop() override;
 
     private:
+        void _check_not_running(std::string_view setting) const;
+
         struct Impl;
         std::unique_ptr<Impl> _impl_ptr;
 
