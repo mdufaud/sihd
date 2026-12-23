@@ -10,11 +10,13 @@
 #include <vector>
 
 #include <sihd/sys/TmpDir.hpp>
+#include <sihd/util/endian.hpp>
 #include <sihd/zip/zip.hpp>
 
 #include <fuzzer/FuzzedDataProvider.h>
 
 using namespace sihd::sys;
+using namespace sihd::util;
 using namespace sihd::zip;
 
 namespace
@@ -25,8 +27,8 @@ constexpr std::string_view canary_content = "untouched";
 
 void put_le(std::string & out, uint64_t value, size_t size)
 {
-    for (size_t index = 0; index < size; ++index)
-        out += static_cast<char>(value >> (8 * index));
+    out.resize(out.size() + size);
+    endian::write_le(value, reinterpret_cast<uint8_t *>(out.data()) + out.size() - size, size);
 }
 
 uint32_t crc32_of(std::string_view data)

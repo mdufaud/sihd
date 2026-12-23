@@ -129,7 +129,7 @@ struct UsbHandle::Impl
 
         ~Impl()
         {
-            // libusb_close releases nothing: a wrapped fd keeps its claims, an auto-detached kernel driver stays detached
+            // libusb_close releases nothing: a wrapped fd keeps its claims, a kernel driver stays detached
             for (int number = 0; number < interface_count_max; ++number)
                 libusb_release_interface(handle, number);
             libusb_close(handle);

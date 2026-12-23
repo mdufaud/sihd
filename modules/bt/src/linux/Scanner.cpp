@@ -57,8 +57,7 @@ dbus::Dict filter_of(const ScanFilter & filter, bool duplicates)
     return entries;
 }
 
-// InterfacesAdded (o, a{sa{sv}}), InterfacesRemoved (o, as) or a Device1 PropertiesChanged (s, a{sv}, as):
-// the device path it changed
+// the path of the device changed by InterfacesAdded, InterfacesRemoved or PropertiesChanged of Device1
 Result<std::optional<std::string>> apply_signal(bluez::ManagedObjects & objects, const dbus::Message & message)
 {
     dbus::Iter body(message);
