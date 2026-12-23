@@ -4,7 +4,6 @@
 
 #include <sihd/crypto/PrivateKey.hpp>
 #include <sihd/crypto/error.hpp>
-#include <sihd/sys/File.hpp>
 #include <sihd/sys/fs.hpp>
 #include <sihd/util/Defer.hpp>
 #include <sihd/util/Result.hpp>
@@ -108,27 +107,7 @@ Result<void> PrivateKey::save_pem(const std::string & path) const
     if (pem.empty())
         return make_error(fmt::format("write PEM to '{}'", path));
 
-    // owner-only temp renamed over the target: links are replaced, never written through
-    sihd::sys::File file;
-    auto opened = file.open_tmp(path + ".", true);
-    SIHD_UNEXPECTED_RETURN(opened);
-    const std::string tmp_path = file.path();
-    auto wrote = file.write(pem.data(), pem.size());
-    auto closed = file.close();
-
-    Result<void> saved;
-    if (!wrote)
-        saved = std::unexpected(std::move(wrote).error());
-    else if (*wrote != pem.size())
-        saved = std::unexpected(Error(io_error, "short write to '{}'", tmp_path));
-    else if (!closed)
-        saved = std::unexpected(std::move(closed).error());
-    else
-        saved = sihd::sys::fs::rename(tmp_path, path);
-
-    if (!saved)
-        (void)sihd::sys::fs::remove_file(tmp_path);
-    return saved;
+    return sihd::sys::fs::write_private(path, pem);
 }
 
 Result<void> PrivateKey::load_pem_string(std::string_view pem)
