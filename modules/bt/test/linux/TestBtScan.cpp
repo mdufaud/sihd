@@ -31,8 +31,6 @@ class LateStopScanner: public Scanner
     public:
         LateStopScanner(const std::string & name): Scanner(name) { _stop_reached.init_sync(2); }
 
-        std::jthread stopper;
-
     protected:
         bool on_start() override
         {
@@ -54,6 +52,10 @@ class LateStopScanner: public Scanner
 
     private:
         Synchronizer _stop_reached;
+
+    public:
+        // joined before the synchronizer it signals is destroyed
+        std::jthread stopper;
 };
 
 class TestBtScan: public ::testing::Test

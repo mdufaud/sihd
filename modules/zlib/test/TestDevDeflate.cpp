@@ -1,11 +1,18 @@
 #include <array>
+#include <atomic>
 #include <string>
 #include <string_view>
+#include <thread>
 
+#include <fmt/format.h>
 #include <gtest/gtest.h>
 
 #include <sihd/core/Core.hpp>
+#include <sihd/util/Handler.hpp>
 #include <sihd/util/Logger.hpp>
+#include <sihd/util/Stopwatch.hpp>
+#include <sihd/util/Synchronizer.hpp>
+#include <sihd/util/time.hpp>
 #include <sihd/zlib/DevDeflate.hpp>
 #include <sihd/zlib/DevInflate.hpp>
 #include <sihd/zlib/Inflater.hpp>
@@ -130,6 +137,45 @@ TEST_F(TestDevDeflate, test_dev_deflate_compresses_each_link_on_its_own_stream)
 
     EXPECT_TRUE(core.stop());
     EXPECT_TRUE(core.reset());
+}
+
+TEST_F(TestDevDeflate, test_dev_deflate_starts_while_another_thread_writes_its_inputs)
+{
+    Core core;
+    Channel *first = core.add_channel_resizable("first", TYPE_BYTE, 0, source_capacity);
+    Channel *second = core.add_channel_resizable("second", TYPE_BYTE, 0, source_capacity);
+    DevDeflate *deflate = core.add_child<DevDeflate>("deflate");
+    ASSERT_TRUE(deflate->add_link("first", "..first"));
+    ASSERT_TRUE(deflate->add_link("second", "..second"));
+    ASSERT_TRUE(core.init());
+    // the first start creates the outputs
+    ASSERT_TRUE(core.start());
+    ASSERT_TRUE(core.stop());
+
+    // second notifies for as long as the device, which starts and observes both, has not compressed first
+    Synchronizer notifying(2);
+    std::atomic<bool> has_compressed = false;
+    Handler<Channel *> on_compressed([&](Channel *) { has_compressed = true; });
+    Handler<Channel *> on_second([&](Channel *) {
+        notifying.sync(std::chrono::seconds(5));
+        const Stopwatch watch;
+        for (int count = 0; !has_compressed && watch.time() < Duration(time::sec(5)); ++count)
+            first->write(ArrByteView(fmt::format("write {}", count)));
+    });
+    auto first_out = core.find_channel("deflate.first_out");
+    ASSERT_TRUE(first_out.has_value()) << first_out.error().message;
+    (*first_out)->add_observer(&on_compressed);
+    second->add_observer(&on_second);
+    std::jthread writer([&] { second->write(ArrByteView("second")); });
+    notifying.sync(std::chrono::seconds(5));
+
+    EXPECT_TRUE(core.start());
+    writer.join();
+
+    EXPECT_TRUE(has_compressed);
+    second->remove_observer(&on_second);
+    (*first_out)->remove_observer(&on_compressed);
+    EXPECT_TRUE(core.stop());
 }
 
 TEST_F(TestDevDeflate, test_dev_deflate_level_sets_the_compression)

@@ -137,27 +137,32 @@ bool DevDeflate::on_start()
     if (SIHD_UNEXPECTED_LOG(inputs))
         return false;
 
-    std::lock_guard lock(_mutex);
-    _lanes.clear();
-    for (const auto & [name, in] : *inputs)
     {
-        auto out = this->get_channel(name + OUT_SUFFIX);
-        if (SIHD_UNEXPECTED_LOG(out))
-            return false;
-        auto deflater = this->_new_deflater();
-        if (SIHD_UNEXPECTED_LOG(deflater))
-            return false;
-        _lanes[in] = Lane {*out, std::move(*deflater)};
+        std::lock_guard lock(_mutex);
+        _lanes.clear();
+        for (const auto & [name, in] : *inputs)
+        {
+            auto out = this->get_channel(name + OUT_SUFFIX);
+            if (SIHD_UNEXPECTED_LOG(out))
+                return false;
+            auto deflater = this->_new_deflater();
+            if (SIHD_UNEXPECTED_LOG(deflater))
+                return false;
+            _lanes[in] = Lane {*out, std::move(*deflater)};
+        }
+        _running = true;
     }
-    for (const auto & [in, lane] : _lanes)
+
+    // unlocked: a channel being written holds its observers and waits for the lock in handle
+    for (const auto & [name, in] : *inputs)
     {
         if (this->observe_channel(in) == false)
         {
             SIHD_LOG(error, "DevDeflate: {} cannot observe {}", this->name(), in->name());
+            this->on_stop();
             return false;
         }
     }
-    _running = true;
     return true;
 }
 
