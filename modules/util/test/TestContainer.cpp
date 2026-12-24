@@ -62,9 +62,9 @@ TEST_F(TestContainer, test_container_map)
     EXPECT_THROW(container::recursive_get(static_cast<const NestedMapType>(nested_map), "first", "NOPE"),
                  std::out_of_range);
     // creates an entry if map is not const
-    EXPECT_THROW(nested_map.at("NONE").at("NONE2"), std::out_of_range);
+    EXPECT_THROW((void)nested_map.at("NONE").at("NONE2"), std::out_of_range);
     EXPECT_EQ(container::recursive_get(nested_map, "NONE", "NONE2"), 0);
-    EXPECT_NO_THROW(nested_map.at("NONE").at("NONE2"));
+    EXPECT_NO_THROW((void)nested_map.at("NONE").at("NONE2"));
 
     using VectorMap = std::vector<Map>;
     VectorMap vector_map;
