@@ -73,7 +73,7 @@ int main(int argc, char **argv)
     sihd::sys::App app({
         .name = "app_demo",
         .description = "sihd application demo",
-        .version = "1.0",
+        .version = Version(1, 0),
     });
 
     int serve_port = 4242;

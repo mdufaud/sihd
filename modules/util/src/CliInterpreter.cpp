@@ -187,7 +187,9 @@ std::string render_loader_completion(std::string_view name, std::string_view fun
 
 } // namespace
 
-CliInterpreter::CliInterpreter(const std::string & name, const std::string & description, const std::string & version):
+CliInterpreter::CliInterpreter(const std::string & name,
+                               const std::string & description,
+                               const std::optional<Version> & version):
     _name(name),
     _version(version),
     _cli(std::make_unique<CLI::App>(description, _name)),
@@ -200,8 +202,8 @@ CliInterpreter::CliInterpreter(const std::string & name, const std::string & des
     _cli->add_flag("--generate-bash-completion", "Print the bash completion script");
     // wide enough that the longest base option keeps its description on the same line
     _cli->get_formatter()->column_width(40);
-    if (_version.empty() == false)
-        _cli->set_version_flag("--version", _version);
+    if (_version.has_value())
+        _cli->set_version_flag("--version", _version->str());
 }
 
 CliInterpreter::~CliInterpreter() = default;

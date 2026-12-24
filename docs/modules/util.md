@@ -64,7 +64,7 @@
 
 ### Command line
 
-- `CliApp`: application framework with `Options` (name, description, version, logging setup), `run(argc, argv)`, `loop`, `wait_for_termination`, `stop`, `reload`, `set_conf_loader`, and overridable `on_boot`, `on_configure`, `on_run`, `on_terminate`, `on_halt`, `on_fail` hooks. A `logging.sinks` entry with `"async": true` wraps its sink in a `LoggerAsync`: the other keys configure the sink, the filters apply to the wrapper. A refused `reload` restores the bound values, the log level and the log sinks; what an `apply_sihd_conf` override sets is that override's to restore.
+- `CliApp`: application framework with `Options` (name, description, `Version` printed by `--version`, logging setup), `run(argc, argv)`, `loop`, `wait_for_termination`, `stop`, `reload`, `set_conf_loader`, and overridable `on_boot`, `on_configure`, `on_run`, `on_terminate`, `on_halt`, `on_fail` hooks. A `logging.sinks` entry with `"async": true` wraps its sink in a `LoggerAsync`: the other keys configure the sink, the filters apply to the wrapper. A refused `reload` restores the bound values, the log level and the log sinks; what an `apply_sihd_conf` override sets is that override's to restore.
 - `CliInterpreter`: command tree evaluator (`evaluate` on argument lists or raw lines), with generated help and `bash_completion`.
 - `Command`: a node of the command tree (`add_command`, `path`, `command_names`, `bind`, `bind_positional`, `on_run`) that binds C++ variables to options.
 - `TokenPattern`: compiles a `{token}` template (`compile`) and renders it from a provider (`render`).

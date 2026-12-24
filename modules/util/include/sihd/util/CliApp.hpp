@@ -15,6 +15,7 @@
 #include <sihd/util/Node.hpp>
 #include <sihd/util/Observable.hpp>
 #include <sihd/util/StateMachine.hpp>
+#include <sihd/util/Version.hpp>
 
 namespace sihd::util
 {
@@ -31,7 +32,7 @@ class CliApp: public Observable<CliApp>,
         {
                 std::string name = "";
                 std::string description = "";
-                std::string version = "";
+                std::optional<Version> version = std::nullopt;
                 bool setup_logging = true;
                 bool default_logger = true;
         };

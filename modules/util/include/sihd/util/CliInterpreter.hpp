@@ -4,6 +4,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -11,6 +12,7 @@
 #include <vector>
 
 #include <sihd/util/Command.hpp>
+#include <sihd/util/Version.hpp>
 
 namespace CLI
 {
@@ -41,7 +43,7 @@ class CliInterpreter
 
         CliInterpreter(const std::string & name,
                        const std::string & description = "",
-                       const std::string & version = "");
+                       const std::optional<Version> & version = std::nullopt);
         // defined in the source: CLI::App is incomplete here
         virtual ~CliInterpreter();
 
@@ -59,7 +61,7 @@ class CliInterpreter
         std::string bash_completion_loader() const;
 
         const std::string & name() const { return _name; }
-        const std::string & version() const { return _version; }
+        const std::optional<Version> & version() const { return _version; }
 
     protected:
         int _parse(const std::vector<std::string> & args);
@@ -118,7 +120,7 @@ class CliInterpreter
                                        std::vector<std::string> & lines) const;
 
         std::string _name;
-        std::string _version;
+        std::optional<Version> _version;
         std::unique_ptr<CLI::App> _cli;
         std::unique_ptr<Command> _root;
         std::vector<std::string> _set_args;

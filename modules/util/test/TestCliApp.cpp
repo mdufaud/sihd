@@ -465,7 +465,7 @@ std::vector<std::string> complete_lines(CliApp & app, const std::vector<std::str
 TEST_F(TestCliApp, test_completion_dump)
 {
     CompletionVars vars;
-    CliApp app({.name = "my-app", .description = "an app", .version = "1.0", .setup_logging = false});
+    CliApp app({.name = "my-app", .description = "an app", .version = Version(1, 0), .setup_logging = false});
     add_completion_commands(app, vars);
 
     // the static dump is the default and registers the sanitized function name
@@ -515,7 +515,7 @@ TEST_F(TestCliApp, test_completion_static_script)
     if (build::is_emscripten || std::system("command -v bash > /dev/null 2>&1") != 0)
         GTEST_SKIP() << "Bash subprocesses are not available";
     CompletionVars vars;
-    CliApp app({.name = "my-app", .description = "an app", .version = "1.0", .setup_logging = false});
+    CliApp app({.name = "my-app", .description = "an app", .version = Version(1, 0), .setup_logging = false});
     add_completion_commands(app, vars);
 
     testing::internal::CaptureStdout();
@@ -560,7 +560,7 @@ TEST_F(TestCliApp, test_completion_static_script)
 TEST_F(TestCliApp, test_completion_dynamic_candidates)
 {
     CompletionVars vars;
-    CliApp app({.name = "my-app", .description = "an app", .version = "1.0", .setup_logging = false});
+    CliApp app({.name = "my-app", .description = "an app", .version = Version(1, 0), .setup_logging = false});
     add_completion_commands(app, vars);
 
     EXPECT_EQ(complete_lines(app, {"__complete", ""}), (std::vector<std::string> {"service", "help"}));
@@ -925,14 +925,21 @@ TEST_F(TestCliApp, test_lifecycle_hooks)
 
 TEST_F(TestCliApp, test_help_run_and_version)
 {
-    CliApp app({.name = "versioned", .description = "a versioned app", .version = "1.2.3", .setup_logging = false});
+    CliApp app({.name = "versioned",
+                .description = "a versioned app",
+                .version = Version("1.2.3-rc.1"),
+                .setup_logging = false});
 
     testing::internal::CaptureStdout();
     EXPECT_EQ(run_app(app, {"--version"}), 0);
     std::string out = testing::internal::GetCapturedStdout();
-    EXPECT_NE(out.find("1.2.3"), std::string::npos);
+    EXPECT_EQ(out, "1.2.3-rc.1\n");
+    EXPECT_EQ(app.version(), Version("1.2.3-rc.1"));
 
-    CliApp app2({.name = "versioned", .description = "a versioned app", .version = "1.2.3", .setup_logging = false});
+    CliApp app2({.name = "versioned",
+                 .description = "a versioned app",
+                 .version = Version("1.2.3-rc.1"),
+                 .setup_logging = false});
     testing::internal::CaptureStdout();
     EXPECT_EQ(run_app(app2, {"help"}), 0);
     out = testing::internal::GetCapturedStdout();
