@@ -4,6 +4,7 @@
 
 #include <sihd/sys/Process.hpp>
 #include <sihd/sys/linux/prctl.hpp>
+#include <sihd/sys/os.hpp>
 #include <sihd/util/Logger.hpp>
 
 namespace test
@@ -69,7 +70,10 @@ TEST_F(TestPrctl, test_dumpable)
 
 TEST_F(TestPrctl, test_child_subreaper)
 {
-    ASSERT_TRUE(prctl::set_child_subreaper(true));
+    const auto enabled = prctl::set_child_subreaper(true);
+    if (!enabled && os::is_run_by_qemu())
+        GTEST_SKIP() << "this qemu has no PR_SET_CHILD_SUBREAPER";
+    ASSERT_TRUE(enabled);
     auto set = prctl::child_subreaper();
     ASSERT_TRUE(set.has_value());
     EXPECT_TRUE(*set);

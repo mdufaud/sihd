@@ -25,6 +25,8 @@
 # include <sys/resource.h>
 # include <sys/wait.h>
 # include <unistd.h>
+
+# include <sihd/sys/linux/prctl.hpp>
 #endif
 
 namespace test
@@ -45,6 +47,13 @@ class TestDaemon: public ::testing::Test
         virtual void TearDown() {}
 
 #if defined(__SIHD_LINUX__) && !defined(__SIHD_EMSCRIPTEN__)
+        // run_daemon_to_end adopts the daemon: without it the body never runs
+        static bool emulator_refuses_subreaper()
+        {
+            return os::is_run_by_qemu()
+                   && (!linux_::prctl::set_child_subreaper(true) || !linux_::prctl::set_child_subreaper(false));
+        }
+
         static std::optional<int> run_daemon_to_end(const std::string & pid_file, const std::function<int()> & body)
         {
             TmpDir report_dir;
@@ -252,6 +261,8 @@ TEST_F(TestDaemon, test_daemon_group_alone_is_applied_or_refused)
 {
     if (os::is_run_by_valgrind())
         GTEST_SKIP() << "fork under valgrind";
+    if (emulator_refuses_subreaper())
+        GTEST_SKIP() << "this qemu has no PR_SET_CHILD_SUBREAPER";
     TmpDir tmp_dir;
     ASSERT_TRUE(tmp_dir);
     const std::string pid_file = tmp_dir.path() + "/daemon.pid";
@@ -276,6 +287,8 @@ TEST_F(TestDaemon, test_daemon_group_alone_already_held_starts)
 {
     if (os::is_run_by_valgrind())
         GTEST_SKIP() << "fork under valgrind";
+    if (emulator_refuses_subreaper())
+        GTEST_SKIP() << "this qemu has no PR_SET_CHILD_SUBREAPER";
     TmpDir tmp_dir;
     ASSERT_TRUE(tmp_dir);
     const std::string pid_file = tmp_dir.path() + "/daemon.pid";
@@ -299,6 +312,8 @@ TEST_F(TestDaemon, test_daemon_does_not_write_its_pid_through_a_link)
 {
     if (os::is_run_by_valgrind())
         GTEST_SKIP() << "fork under valgrind";
+    if (emulator_refuses_subreaper())
+        GTEST_SKIP() << "this qemu has no PR_SET_CHILD_SUBREAPER";
     TmpDir tmp_dir;
     ASSERT_TRUE(tmp_dir);
     const std::string pid_file = tmp_dir.path() + "/daemon.pid";
