@@ -354,8 +354,9 @@ conditional_modules = {
     },
     "luabin": {
         "conditional-env": "lua",
-        "depends": ['lua'],
-        "libs": ["lua"],
+        "depends": ['lua', 'tui'],
+        "extlibs": ['ftxui'],
+        "libs": ["lua", "ftxui-component", "ftxui-dom", "ftxui-screen"],
         "flags": ["-Wno-unused-parameter"],
     },
     "py": {

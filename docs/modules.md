@@ -24,7 +24,7 @@ SIHD is split into modules. Each module is a library `libsihd_<module>` with hea
 | [`gps`](modules/gps.md) | GPS fixes from NMEA receivers, gpsd and the Windows location service; NMEA 0183 decoding | net |
 | [`imgui`](modules/imgui.md) | Dear ImGui runner (GLFW, SDL3, Win32, Android, ncurses / OpenGL3, DirectX11, ncurses) | sys, imgui, opengl |
 | [`lua`](modules/lua.md) | Lua bindings (conditional: `lua=1`) | util, lua 5.3, luabridge3 |
-| [`luabin`](modules/luabin.md) | Standalone Lua interpreter binary (conditional: `lua=1`) | lua |
+| [`luabin`](modules/luabin.md) | Standalone Lua interpreter binary (conditional: `lua=1`) | lua, tui |
 | [`py`](modules/py.md) | Python bindings via pybind11 (conditional: `py=1`) | pybind11, python3 |
 
 Dependencies list sihd modules first, then external libraries (fetched with `make dep`).
