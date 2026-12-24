@@ -34,7 +34,7 @@ TEST_F(TestNavigatorExtractors, test_link_extractor_hostile_html)
     const Duration elapsed = stopwatch.time();
 
     EXPECT_TRUE(links.empty());
-    if constexpr (build::is_run_with_sanitizer == false)
+    if (runs_at_native_speed())
     {
         EXPECT_LT(elapsed, Duration(time::sec(1)));
     }
@@ -85,7 +85,7 @@ TEST_F(TestNavigatorExtractors, test_csrf_extractor_hostile_html)
     const Duration elapsed = stopwatch.time();
 
     EXPECT_TRUE(result.value.empty());
-    if constexpr (build::is_run_with_sanitizer == false)
+    if (runs_at_native_speed())
     {
         EXPECT_LT(elapsed, Duration(time::sec(1)));
     }

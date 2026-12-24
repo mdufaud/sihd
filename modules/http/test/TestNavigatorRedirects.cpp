@@ -223,7 +223,7 @@ TEST_F(TestNavigatorRedirects, test_navigator_meta_refresh_hostile_html)
 
     ASSERT_TRUE(resp.has_value());
     EXPECT_EQ(resp->content().size(), hostile.size());
-    if constexpr (build::is_run_with_sanitizer == false)
+    if (runs_at_native_speed())
     {
         EXPECT_LT(elapsed, Duration(time::sec(1)));
     }

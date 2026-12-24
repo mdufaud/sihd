@@ -34,10 +34,12 @@
 #include <sihd/net/Socket.hpp>
 #include <sihd/net/TcpClient.hpp>
 #include <sihd/net/dns.hpp>
+#include <sihd/sys/os.hpp>
 #include <sihd/util/ArrayView.hpp>
 #include <sihd/util/Logger.hpp>
 #include <sihd/util/Waitable.hpp>
 #include <sihd/util/Worker.hpp>
+#include <sihd/util/build.hpp>
 #include <sihd/util/str.hpp>
 #include <sihd/util/time.hpp>
 
@@ -232,6 +234,12 @@ inline std::function<void(const sihd::http::HttpRequest &, sihd::http::HttpRespo
         resp.set_status(status);
         resp.http_header().set_header("location", loopback_url(location));
     };
+}
+
+// a time limit against a blowup means nothing under a sanitizer or an emulator
+inline bool runs_at_native_speed()
+{
+    return !sihd::util::build::is_run_with_sanitizer && !sihd::sys::os::is_run_by_qemu();
 }
 
 inline void allow_local_targets(sihd::http::Navigator & nav)
