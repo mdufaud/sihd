@@ -46,13 +46,13 @@ jobs:
           - id: x64-linux
             dep-args: test=1 demo=1
             make-args: test=1 demo=1 asan=1
-            apt: libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libxtst-dev libwayland-dev libgl1-mesa-dev libglew-dev libudev-dev libusb-1.0-0-dev libpcap-dev autoconf autoconf-archive automake libtool libltdl-dev
+            apt: libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libxtst-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libglew-dev libudev-dev libusb-1.0-0-dev libpcap-dev autoconf autoconf-archive automake libtool libltdl-dev
             gcc14: native
             itest: true
           - id: x64-linux-clang
             dep-args: compiler=clang demo=1
             make-args: compiler=clang demo=1
-            apt: libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libxtst-dev libwayland-dev libgl1-mesa-dev libglew-dev libudev-dev libusb-1.0-0-dev libpcap-dev autoconf autoconf-archive automake libtool libltdl-dev
+            apt: libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libxtst-dev libwayland-dev libxkbcommon-dev libgl1-mesa-dev libglew-dev libudev-dev libusb-1.0-0-dev libpcap-dev autoconf autoconf-archive automake libtool libltdl-dev
             # noble clang-18 defines __cpp_concepts=201907L, libstdc++-14 headers keep <expected> closed
             clang-llvm: true
           # same module set as scripts/test/test.sh's fuzz target; asan and ubsan are the
