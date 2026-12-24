@@ -567,4 +567,21 @@ TEST_F(TestFile, test_file_read_line)
     free(line);
 }
 
+TEST_F(TestFile, test_file_size_directory_refused)
+{
+    if constexpr (build::is_windows)
+        GTEST_SKIP() << "windows opens no directory";
+    TmpDir tmp_dir;
+    ASSERT_TRUE(tmp_dir);
+    File file;
+    ASSERT_TRUE(file.open(tmp_dir.path(), "rb").has_value());
+
+    const auto size = file.file_size();
+
+    ASSERT_FALSE(size.has_value());
+    EXPECT_EQ(size.error().code, ErrorCode::invalid_argument);
+    EXPECT_EQ(size.error().message, fmt::format("no file size for '{}': is a directory", tmp_dir.path()));
+    EXPECT_FALSE(fs::read(tmp_dir.path(), {}).has_value());
+}
+
 } // namespace test

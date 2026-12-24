@@ -10,6 +10,7 @@
 #include <string>
 
 #include <sihd/sys/File.hpp>
+#include <sihd/sys/fs.hpp>
 #include <sihd/sys/os.hpp>
 #include <sihd/sys/platform.hpp>
 #include <sihd/util/ArrayView.hpp>
@@ -493,6 +494,9 @@ Result<int64_t> File::file_size()
 {
     auto current_offset = this->tell();
     SIHD_UNEXPECTED_RETURN(current_offset);
+    // a directory opens for reading on linux, and ext4 gives it the largest offset as size
+    if (fs::is_dir(_path))
+        return std::unexpected(Error(invalid_argument, "no file size for '{}': is a directory", _path));
     auto seek_res = this->seek_end(0);
     SIHD_UNEXPECTED_RETURN(seek_res);
     auto size = this->tell();

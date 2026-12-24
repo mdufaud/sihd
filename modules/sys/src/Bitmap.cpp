@@ -284,12 +284,9 @@ bool Bitmap::read_bmp(const std::string & path)
     if (!file.is_open())
         return false;
 
-    (void)file.seek_end(0);
-    const auto file_size = file.tell();
+    const auto file_size = file.file_size();
     if (!file_size || *file_size <= 0 || !std::in_range<size_t>(*file_size))
         return false;
-
-    (void)file.seek_begin(0);
 
     PixelBuffer data(*file_size);
     const auto read = file.read(data.data(), *file_size);
