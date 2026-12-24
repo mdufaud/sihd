@@ -10,14 +10,12 @@ using namespace ftxui;
 namespace
 {
 
-// start of the utf-8 glyph ending at pos (ftxui's GlyphPrevious is an internal header)
-size_t glyph_before(const std::string & str, size_t pos)
+// end of the utf-8 glyph starting at pos (ftxui's GlyphNext is an internal header)
+size_t glyph_end(const std::string & str, size_t pos)
 {
-    if (pos == 0)
-        return 0;
-    --pos;
-    while (pos > 0 && ((unsigned char)str[pos] & 0xC0) == 0x80)
-        --pos;
+    ++pos;
+    while (pos < str.size() && ((unsigned char)str[pos] & 0xC0) == 0x80)
+        ++pos;
     return pos;
 }
 
@@ -50,6 +48,16 @@ void InputLine::set_content(std::string content)
     _cursor_pos = (int)_content.size();
 }
 
+size_t InputLine::cursor() const
+{
+    return std::min((size_t)std::max(_cursor_pos, 0), _content.size());
+}
+
+void InputLine::set_cursor(size_t position)
+{
+    _cursor_pos = (int)std::min(position, _content.size());
+}
+
 const std::string & InputLine::content() const
 {
     return _content;
@@ -79,30 +87,13 @@ Element InputLine::OnRender()
         return hbox(std::move(parts));
     }
 
-    const size_t caret = std::min((size_t)std::max(_cursor_pos, 0), _content.size());
-    const size_t block_start = glyph_before(_content, caret);
+    const size_t caret = this->cursor();
+    const bool at_end = caret == _content.size();
+    const size_t block_end = at_end ? caret : glyph_end(_content, caret);
 
-    if (caret == 0)
-    {
-        // nothing on the left of the caret: the block falls back on the last cell of the prompt
-        if (_prompt.empty())
-            parts.push_back(text(" ") | focusCursorBlockBlinking);
-        else
-        {
-            parts.pop_back();
-            const size_t prompt_start = glyph_before(_prompt, _prompt.size());
-            parts.push_back(text(_prompt.substr(0, prompt_start)));
-            parts.push_back(text(_prompt.substr(prompt_start)) | focusCursorBlockBlinking);
-        }
-        parts.push_back(text(_content));
-    }
-    else
-    {
-        parts.push_back(text(_content.substr(0, block_start)));
-        parts.push_back(text(_content.substr(block_start, caret - block_start)) | focusCursorBlockBlinking);
-        parts.push_back(text(_content.substr(caret)));
-    }
-
+    parts.push_back(text(_content.substr(0, caret)));
+    parts.push_back(text(at_end ? " " : _content.substr(caret, block_end - caret)) | focusCursorBlockBlinking);
+    parts.push_back(text(_content.substr(block_end)));
     parts.push_back(filler());
     return hbox(std::move(parts)) | xframe;
 }

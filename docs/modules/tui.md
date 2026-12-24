@@ -15,10 +15,10 @@ Terminal user interface components built on FTXUI. `CliComponent` is an interact
 ### Command prompt
 
 - `CliComponent(on_input, options)`: builds a prompt component. `on_input` receives the `Cli *` interface and each submitted line. The returned component also implements `Cli`, so it can be cast with `dynamic_cast<Cli &>` to push output from the application.
-- `CliOptions`: `max_lines` (output history size), `scroll_to_last_output`, `prompt`, `placeholder`, `completions` (`CompletionMap`: command name to list of argument candidates).
-- `Cli`: `add_output(line, style)`, `add_output(line)` (normal style), `clear_output`.
+- `CliOptions`: `max_lines` (output history size), `scroll_to_last_output`, `prompt`, `placeholder`, `completions` (`CompletionMap`: command name to list of argument candidates), `complete` (called on Tab with the text on the left of the cursor instead of using `completions`, returns a `Completion`: `candidates` replace the text from `start` to the cursor), `show_output` (`false` draws only the prompt and the completion menu, for an application that prints its own output).
+- `Cli`: `add_output(line, style)`, `add_output(line)` (normal style), `clear_output`, `input` (the typed line) and `clear_input` (both from the screen thread only).
 - `OutputStyle`: `normal`, `info`, `success`, `warning`, `error`.
-- Keyboard: Tab and Shift+Tab cycle completions, Escape cancels them, Up and Down browse input history, Ctrl+L clears the output.
+- Keyboard: Tab and Shift+Tab cycle completions, Escape cancels them, the text on the right of the cursor is kept, Up and Down browse input history, Ctrl+L clears the output.
 
 ### Log viewer
 

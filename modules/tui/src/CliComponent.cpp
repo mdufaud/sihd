@@ -7,6 +7,7 @@
 #include <ftxui/component/event.hpp>
 #include <ftxui/component/screen_interactive.hpp>
 #include <ftxui/dom/elements.hpp>
+#include <ftxui/screen/string.hpp>
 
 #include <sihd/tui/CliComponent.hpp>
 
@@ -42,10 +43,8 @@ class CliBase: public ComponentBase,
             };
             // only typing triggers this: set_content from history/completion does not
             _input->on_change = [this] {
-                _tab_matches.clear();
-                _tab_idx = 0;
-                _history_idx = -1;
-                _history_prefix.clear();
+                this->reset_completion();
+                this->reset_history_search();
             };
             _input_cpt = std::move(input_line);
             Add(_input_cpt);
@@ -67,6 +66,15 @@ class CliBase: public ComponentBase,
             std::lock_guard<std::mutex> lock(_lines_mutex);
             _pending_lines.clear();
             _cleared = true;
+        }
+
+        const std::string & input() const override { return _input->content(); }
+
+        void clear_input() override
+        {
+            this->reset_completion();
+            this->reset_history_search();
+            _input->clear();
         }
 
     private:
@@ -102,6 +110,14 @@ class CliBase: public ComponentBase,
             while (_lines.size() > _options.max_lines)
                 _lines.pop_front();
 
+            if (_options.show_output == false)
+            {
+                auto input_element = _input_cpt->Render() | reflect(_input_box);
+                if (_tab_matches.size() > 1)
+                    return vbox({input_element, completion_menu()});
+                return input_element;
+            }
+
             const auto is_focused = Focused();
 
             ssize_t focus_idx;
@@ -133,17 +149,10 @@ class CliBase: public ComponentBase,
 
             if (_tab_matches.size() > 1)
             {
-                Elements completion_els;
-                for (size_t j = 0; j < _tab_matches.size(); ++j)
-                {
-                    auto dec = (j == _tab_idx) ? inverted : nothing;
-                    completion_els.push_back(text(_tab_matches[j]) | dec);
-                    completion_els.push_back(text("  "));
-                }
                 return vbox({
                     output_element,
                     separator(),
-                    hflow(completion_els) | size(HEIGHT, LESS_THAN, 3),
+                    completion_menu(),
                     input_element,
                 });
             }
@@ -153,6 +162,37 @@ class CliBase: public ComponentBase,
                 separator(),
                 input_element,
             });
+        }
+
+        Element completion_menu() const
+        {
+            static constexpr std::string_view gap = "  ";
+            const int max_rows = _options.show_output ? 3 : 10;
+            // the scroll indicator takes a column
+            const int width = _input_box.x_max - _input_box.x_min;
+
+            Elements completion_els;
+            int rows = 1;
+            int used = 0;
+            for (size_t j = 0; j < _tab_matches.size(); ++j)
+            {
+                Element candidate = text(_tab_matches[j]);
+                // focus keeps the selected candidate in the visible rows
+                if (j == _tab_idx)
+                    candidate = candidate | inverted | focus;
+                completion_els.push_back(hbox({std::move(candidate), text(std::string(gap))}));
+
+                const int cells = string_width(_tab_matches[j]) + (int)gap.size();
+                if (used > 0 && used + cells > width)
+                {
+                    ++rows;
+                    used = 0;
+                }
+                used += cells;
+            }
+            // a screen as high as its content asks hflow for its height before giving it a width
+            return hflow(std::move(completion_els)) | vscroll_indicator | yframe
+                   | size(HEIGHT, EQUAL, std::min(rows, max_rows));
         }
 
         bool OnEvent(Event event) final
@@ -191,7 +231,11 @@ class CliBase: public ComponentBase,
             }
 
             if (_input_cpt->OnEvent(event))
+            {
+                // the cursor may have left the completed word
+                reset_completion();
                 return true;
+            }
 
             if (event.is_mouse() && _input_box.Contain(event.mouse().x, event.mouse().y))
             {
@@ -242,14 +286,14 @@ class CliBase: public ComponentBase,
             if (_tab_matches.empty())
             {
                 _tab_input_before = _input->content();
+                _tab_cursor_before = _input->cursor();
                 build_matches();
                 if (_tab_matches.empty())
                     return;
                 if (_tab_matches.size() == 1)
                 {
                     apply_completion(_tab_matches[0]);
-                    _tab_matches.clear();
-                    _tab_idx = 0;
+                    reset_completion();
                     return;
                 }
                 apply_completion(longest_common_prefix());
@@ -283,60 +327,76 @@ class CliBase: public ComponentBase,
         void cancel_completion()
         {
             _input->set_content(_tab_input_before);
+            _input->set_cursor(_tab_cursor_before);
+            reset_completion();
+        }
+
+        void reset_completion()
+        {
             _tab_matches.clear();
             _tab_idx = 0;
+        }
+
+        void reset_history_search()
+        {
+            _history_idx = -1;
+            _history_prefix.clear();
         }
 
         void build_matches()
         {
-            _tab_matches.clear();
+            const std::string_view left = std::string_view(_input->content()).substr(0, _input->cursor());
+            Completion completion = _options.complete ? _options.complete(left) : complete_from_map(left);
+            std::sort(completion.candidates.begin(), completion.candidates.end());
+            _tab_start = std::min(completion.start, left.size());
+            _tab_matches = std::move(completion.candidates);
             _tab_idx = 0;
+        }
 
-            const std::string & input_str = _input->content();
-            auto last_space = input_str.rfind(' ');
-            bool completing_cmd = (last_space == std::string::npos);
+        Completion complete_from_map(std::string_view left) const
+        {
+            const auto last_space = left.rfind(' ');
+            Completion completion {.start = last_space == std::string_view::npos ? 0 : last_space + 1};
+            const std::string_view partial = left.substr(completion.start);
 
-            if (completing_cmd)
+            if (last_space == std::string_view::npos)
             {
                 for (const auto & [cmd, _] : _options.completions)
                 {
-                    if (input_str.empty() || cmd.starts_with(input_str))
-                        _tab_matches.push_back(cmd);
+                    if (cmd.starts_with(partial))
+                        completion.candidates.push_back(cmd);
                 }
+                return completion;
             }
-            else
+
+            auto it = _options.completions.find(std::string(left.substr(0, left.find(' '))));
+            if (it != _options.completions.end())
             {
-                std::string cmd_name = input_str.substr(0, input_str.find(' '));
-                std::string partial = input_str.substr(last_space + 1);
-
-                auto it = _options.completions.find(cmd_name);
-                if (it != _options.completions.end())
+                for (const auto & arg : it->second)
                 {
-                    for (const auto & arg : it->second)
-                    {
-                        if (partial.empty() || arg.starts_with(partial))
-                            _tab_matches.push_back(arg);
-                    }
+                    if (arg.starts_with(partial))
+                        completion.candidates.push_back(arg);
                 }
             }
-
-            std::sort(_tab_matches.begin(), _tab_matches.end());
+            return completion;
         }
 
         void apply_completion(const std::string & match)
         {
-            const std::string & input_str = _input->content();
-            auto last_space = input_str.rfind(' ');
-            if (last_space == std::string::npos)
-                _input->set_content(match);
-            else
-                _input->set_content(input_str.substr(0, last_space + 1) + match);
+            const std::string & content = _input->content();
+            const std::string right = content.substr(_input->cursor());
+            std::string completed = content.substr(0, _tab_start) + match;
+            const size_t cursor = completed.size();
+            _input->set_content(completed + right);
+            _input->set_cursor(cursor);
         }
 
         bool navigate_history(int direction)
         {
             if (_history.empty())
                 return false;
+
+            reset_completion();
 
             if (_history_idx < 0)
             {
@@ -366,8 +426,7 @@ class CliBase: public ComponentBase,
 
         void on_enter()
         {
-            _tab_matches.clear();
-            _tab_idx = 0;
+            reset_completion();
 
             // copied: the input is cleared before the callback returns
             const std::string input_str = _input->content();
@@ -384,8 +443,7 @@ class CliBase: public ComponentBase,
                 if (_history.size() > 100)
                     _history.pop_front();
             }
-            _history_idx = -1;
-            _history_prefix.clear();
+            reset_history_search();
             _stashed_input.clear();
 
             if (_on_input)
@@ -409,7 +467,9 @@ class CliBase: public ComponentBase,
         static constexpr size_t no_selection = (size_t)-1;
         std::vector<std::string> _tab_matches;
         size_t _tab_idx = 0;
+        size_t _tab_start = 0;
         std::string _tab_input_before;
+        size_t _tab_cursor_before = 0;
         std::function<void(Cli *, std::string_view)> _on_input;
         std::mutex _lines_mutex;
         std::list<OutputLine> _pending_lines;

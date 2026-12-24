@@ -11,7 +11,7 @@
 namespace sihd::tui
 {
 
-// ftxui draws no cursor for empty content: the prompt gives the cursor cell a place
+// ftxui misplaces the cursor of an empty input: the line is drawn here
 class InputLine: public ftxui::ComponentBase
 {
     public:
@@ -20,6 +20,8 @@ class InputLine: public ftxui::ComponentBase
 
         [[nodiscard]] const std::string & content() const;
         void set_content(std::string content);
+        [[nodiscard]] size_t cursor() const;
+        void set_cursor(size_t position);
         void clear();
 
         std::function<void()> on_enter;
