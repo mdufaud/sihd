@@ -22,6 +22,8 @@ class LuaSysApi
         static void load_tools(Vm & vm);
         static void load_files(Vm & vm);
         static void load_process(Vm & vm);
+        // derive from core Device, not part of load_all: core must be loaded first
+        static void load_devices(Vm & vm);
 
         /**
          * Thread-safe callback for Process stdout/stderr

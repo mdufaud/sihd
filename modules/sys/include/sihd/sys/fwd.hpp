@@ -12,6 +12,7 @@ class CapabilitySet;
 class CrashHandler;
 class Daemon;
 class DesktopNotifier;
+class DevSerial;
 class DynLib;
 class EventPoll;
 class File;

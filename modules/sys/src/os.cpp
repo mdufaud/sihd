@@ -34,6 +34,17 @@ bool exists_in_path(std::string_view binary_name)
     return false;
 }
 
+Timestamp filetime_to_timestamp(uint64_t filetime_ticks)
+{
+    // 100ns ticks since 1601-01-01 -> nanoseconds since the unix epoch
+    return Timestamp(static_cast<int64_t>((filetime_ticks - 116444736000000000ULL) * 100));
+}
+
+Duration filetime_to_duration(uint64_t filetime_ticks)
+{
+    return Duration(static_cast<int64_t>(filetime_ticks) * 100);
+}
+
 bool is_run_by_valgrind()
 {
     const std::optional<std::string> ldpreload = env::get("LD_PRELOAD");

@@ -58,8 +58,8 @@ jobs:
           # same module set as scripts/test/test.sh's fuzz target; asan and ubsan are the
           # flags make fuzztest sets, the build step shares its build dir
           - id: x64-linux-fuzz
-            dep-args: fuzz=1 m=json,util,sys,core,csv,zip,zlib,net,wifi,curl,http,ssh,crypto,pcap
-            make-args: fuzz=1 asan=1 ubsan=1 m=json,util,sys,core,csv,zip,zlib,net,wifi,curl,http,ssh,crypto,pcap
+            dep-args: fuzz=1 m=json,util,sys,core,csv,zip,zlib,net,wifi,gps,curl,http,ssh,crypto,pcap
+            make-args: fuzz=1 asan=1 ubsan=1 m=json,util,sys,core,csv,zip,zlib,net,wifi,gps,curl,http,ssh,crypto,pcap
             apt: libudev-dev libusb-1.0-0-dev libpcap-dev autoconf autoconf-archive automake libtool libltdl-dev
             clang-llvm: true
             fuzz: true
@@ -91,7 +91,7 @@ jobs:
             apt: libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libxtst-dev libwayland-dev libgl1-mesa-dev libglew-dev libudev-dev libusb-1.0-0-dev libpcap-dev autoconf autoconf-archive automake libtool libltdl-dev gcc-aarch64-linux-gnu g++-aarch64-linux-gnu qemu-user qemu-user-static
             gcc14: aarch64-linux-gnu
             # same module set as scripts/test/test.sh
-            emulated-itest: m=json,util,sys,core,csv,zip,zlib,crypto,net,wifi,curl,http,ssh,pcap,usb,bt,tui
+            emulated-itest: m=json,util,sys,core,csv,zip,zlib,crypto,net,wifi,gps,curl,http,ssh,pcap,usb,bt,tui
           - id: riscv64-linux
             dep-args: machine=riscv64 demo=1
             make-args: machine=riscv64 demo=1
@@ -116,7 +116,7 @@ jobs:
             apt: libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libgl1-mesa-dev libglew-dev libudev-dev libusb-1.0-0-dev libpcap-dev autoconf autoconf-archive automake libtool libltdl-dev wine wine64
             env: 'py=0'
             llvm-mingw: true
-            emulated-itest: m=json,util,sys,core,csv,zip,zlib,crypto,net,wifi,curl,http,ssh,pcap,usb,bt,tui
+            emulated-itest: m=json,util,sys,core,csv,zip,zlib,crypto,net,wifi,gps,curl,http,ssh,pcap,usb,bt,tui
           - id: wasm32-emscripten
             dep-args: compiler=em m=util,sys,core,csv,zip,zlib,net demo=1
             make-args: compiler=em m=util,sys,core,csv,zip,zlib,net demo=1

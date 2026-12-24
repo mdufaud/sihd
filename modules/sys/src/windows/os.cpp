@@ -214,17 +214,6 @@ Result<int> dup2(int fd, int to)
     return to;
 }
 
-Timestamp filetime_to_timestamp(uint64_t filetime_ticks)
-{
-    // 100ns ticks since 1601-01-01 -> nanoseconds since the unix epoch
-    return Timestamp(static_cast<int64_t>((filetime_ticks - 116444736000000000ULL) * 100));
-}
-
-Duration filetime_to_duration(uint64_t filetime_ticks)
-{
-    return Duration(static_cast<int64_t>(filetime_ticks) * 100);
-}
-
 Timestamp filetime_now()
 {
     FILETIME ft;

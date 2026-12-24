@@ -255,7 +255,9 @@ void PyUtilApi::add_util_api(PyApi::PyModule & pymodule)
         .def("from_double", &time::from_double)
         .def("hz", &time::freq);
 
-    pybind11::class_<Timestamp>(m_util, "Timestamp").def(pybind11::init<int64_t>());
+    pybind11::class_<Timestamp>(m_util, "Timestamp")
+        .def(pybind11::init<int64_t>())
+        .def("nanoseconds", &Timestamp::nanoseconds);
 
     pybind11::class_<Duration>(m_util, "Duration")
         .def(pybind11::init<int64_t>())

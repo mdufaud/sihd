@@ -2,8 +2,10 @@
 
 #include <optional>
 
+#include <sihd/core/Device.hpp>
 #include <sihd/py/sys/PySysApi.hpp>
 #include <sihd/sys/Bitmap.hpp>
+#include <sihd/sys/DevSerial.hpp>
 #include <sihd/sys/ProcessInfo.hpp>
 #include <sihd/sys/Uuid.hpp>
 #include <sihd/sys/fs.hpp>
@@ -13,7 +15,10 @@
 #include <sihd/sys/signal.hpp>
 #include <sihd/sys/user.hpp>
 #include <sihd/util/Logger.hpp>
+#include <sihd/util/Node.hpp>
+#include <sihd/util/SmartNodePtr.hpp>
 
+#include "../checked.hpp"
 #include "../expected_caster.hpp"
 
 namespace sihd::py
@@ -196,6 +201,21 @@ void PySysApi::add_sys_api(PyApi::PyModule & pymodule)
     m_screenshot.def("take_under_cursor", &screenshot::take_under_cursor);
     m_screenshot.def("take_focused", &screenshot::take_focused);
     m_screenshot.def("take_window_name", &screenshot::take_window_name);
+
+    if (pymodule.load("sihd_core") == false)
+        return;
+    pybind11::class_<DevSerial, sihd::core::Device, SmartNodePtr<DevSerial>>(m_sys, "DevSerial")
+        .def(pybind11::init<const std::string &, Node *>(), pybind11::keep_alive<1, 3>())
+        .def(pybind11::init<const std::string &>())
+        .def("set_device", checked<&DevSerial::set_device>)
+        .def("set_baud_rate", checked<&DevSerial::set_baud_rate>)
+        .def("set_data_bits", checked<&DevSerial::set_data_bits>)
+        .def("set_parity", checked<&DevSerial::set_parity>)
+        .def("set_stop_bits", checked<&DevSerial::set_stop_bits>)
+        .def("set_flow_control", checked<&DevSerial::set_flow_control>)
+        .def("set_poll_timeout", checked<&DevSerial::set_poll_timeout>)
+        .def("set_write_timeout", &DevSerial::set_write_timeout)
+        .def("set_buffer_capacity", checked<&DevSerial::set_buffer_capacity>);
 }
 
 } // namespace sihd::py

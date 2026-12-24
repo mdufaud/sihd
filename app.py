@@ -275,6 +275,10 @@ modules = {
         # wlanapi is loaded at runtime, iphlpapi comes exported by net
         "depends": ['net'],
     },
+    "gps": {
+        "depends": ['net'],
+        "exclude-platforms": ["web"],
+    },
     "csv": {
         "depends": ['sys'],
     },
@@ -343,7 +347,7 @@ conditional_modules = {
         "conditional-env": "lua",
         "extlibs": ['lua', 'luabridge3'],
         "depends": ['util'],
-        "conditional-depends": ['sys', 'core', 'json', 'csv', 'zip', 'zlib', 'net', 'wifi', 'bt', 'http'],
+        "conditional-depends": ['sys', 'core', 'json', 'csv', 'zip', 'zlib', 'net', 'wifi', 'gps', 'bt', 'http'],
         "libs": ["lua"],
         "flags": ["-Wno-unused-parameter", "-Wno-unused-but-set-parameter"],
         "pkg-configs": ["lua-5.3", "lua53"],
@@ -359,7 +363,7 @@ conditional_modules = {
         "allow-platforms": ["linux"],
         "extlibs": ['pybind11', 'python3'],
         "depends": [],
-        "conditional-depends": ['sys', 'core', 'zlib', 'net', 'wifi', 'bt', 'http'],
+        "conditional-depends": ['sys', 'core', 'zlib', 'net', 'wifi', 'gps', 'bt', 'http'],
         "libs": ["python3.15"],
         "flags": ['-U_FORTIFY_SOURCE', '-Wno-cpp'], # pybind11 requires optimization: FORTIFY breaks -O0
         "clang-flags": ["-Wno-unused-command-line-argument"],

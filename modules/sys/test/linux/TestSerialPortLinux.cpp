@@ -5,7 +5,6 @@
 
 #include <array>
 #include <chrono>
-#include <cstdlib>
 #include <string>
 #include <thread>
 #include <utility>
@@ -19,6 +18,8 @@
 #include <sihd/util/Timestamp.hpp>
 #include <sihd/util/build.hpp>
 
+#include "pty_device.hpp"
+
 #if !defined(__SIHD_EMSCRIPTEN__)
 # include <asm/ioctls.h>
 # include <asm/termbits.h>
@@ -31,7 +32,6 @@ using namespace sihd::sys;
 using namespace std::chrono_literals;
 using namespace std::string_literals;
 
-// the port is the slave side of a pseudo terminal, the test plays the device behind the master side
 class TestSerialPortLinux: public ::testing::Test
 {
     protected:
@@ -43,38 +43,14 @@ class TestSerialPortLinux: public ::testing::Test
         {
             if constexpr (!SerialPort::supported)
                 GTEST_SKIP() << "serial ports not supported on this platform";
-            _device_fd = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
-            ASSERT_NE(_device_fd, -1);
-            ASSERT_EQ(grantpt(_device_fd), 0);
-            ASSERT_EQ(unlockpt(_device_fd), 0);
-            const char *path = ptsname(_device_fd);
-            ASSERT_NE(path, nullptr);
-            _path = path;
+            _device.plug();
         }
 
-        virtual void TearDown() { this->unplug(); }
-
-        void unplug()
-        {
-            if (_device_fd != -1)
-                ::close(std::exchange(_device_fd, -1));
-        }
-
-        void device_send(const std::string & bytes)
-        {
-            ASSERT_EQ(::write(_device_fd, bytes.data(), bytes.size()), static_cast<ssize_t>(bytes.size()));
-        }
-
-        std::string device_receive()
-        {
-            std::array<char, 64> buffer {};
-            const ssize_t received = ::read(_device_fd, buffer.data(), buffer.size());
-            return received > 0 ? std::string(buffer.data(), static_cast<size_t>(received)) : "";
-        }
+        virtual void TearDown() {}
 
         void open(const SerialPort::Settings & settings = {})
         {
-            auto opened = _port.open(_path, settings);
+            auto opened = _port.open(_device.path(), settings);
             ASSERT_TRUE(opened.has_value()) << opened.error().message;
             ASSERT_TRUE(_port.is_open());
         }
@@ -95,8 +71,7 @@ class TestSerialPortLinux: public ::testing::Test
             return received.has_value() ? ErrorCode::none : received.error().code;
         }
 
-        int _device_fd = -1;
-        std::string _path;
+        PtyDevice _device;
         SerialPort _port;
 };
 
@@ -106,14 +81,14 @@ TEST_F(TestSerialPortLinux, test_raw_bytes_both_ways)
     const std::string bytes = "a\r\n\x03\x04\x11\x13\x00\xff"s;
     this->open();
 
-    this->device_send(bytes);
+    _device.send(bytes);
     EXPECT_EQ(this->read(1s), bytes);
 
     auto written = _port.write(bytes, 1s);
     ASSERT_TRUE(written.has_value()) << written.error().message;
     EXPECT_EQ(*written, bytes.size());
     EXPECT_TRUE(_port.drain().has_value());
-    EXPECT_EQ(this->device_receive(), bytes);
+    EXPECT_EQ(_device.receive(), bytes);
 }
 
 #if !defined(__SIHD_EMSCRIPTEN__)
@@ -166,11 +141,11 @@ TEST_F(TestSerialPortLinuxAttributes, test_stop_bits_and_flow_control)
 TEST_F(TestSerialPortLinux, test_refused_settings)
 {
     // a pseudo terminal has no parity and always 8 data bits
-    auto parity = _port.open(_path, {.parity = SerialPort::Parity::even});
+    auto parity = _port.open(_device.path(), {.parity = SerialPort::Parity::even});
     ASSERT_FALSE(parity.has_value());
     EXPECT_EQ(parity.error().code, ErrorCode::not_supported);
 
-    auto data_bits = _port.open(_path, {.data_bits = 7});
+    auto data_bits = _port.open(_device.path(), {.data_bits = 7});
     ASSERT_FALSE(data_bits.has_value());
     EXPECT_EQ(data_bits.error().code, ErrorCode::not_supported);
 
@@ -194,7 +169,7 @@ TEST_F(TestSerialPortLinux, test_read_waits_for_the_device)
     this->open();
     std::thread device([this] {
         std::this_thread::sleep_for(20ms);
-        this->device_send("late");
+        _device.send("late");
     });
 
     EXPECT_EQ(this->read(Duration(-1)), "late");
@@ -205,7 +180,7 @@ TEST_F(TestSerialPortLinux, test_read_waits_for_the_device)
 TEST_F(TestSerialPortLinux, test_read_in_parts)
 {
     this->open();
-    this->device_send("abcdef");
+    _device.send("abcdef");
 
     EXPECT_EQ(this->read(1s, 4), "abcd");
     EXPECT_EQ(this->read(1s, 4), "ef");
@@ -231,7 +206,7 @@ TEST_F(TestSerialPortLinux, test_write_timeout)
 TEST_F(TestSerialPortLinux, test_unplugged)
 {
     this->open();
-    this->unplug();
+    _device.unplug();
 
     EXPECT_EQ(this->read_error(1s), ErrorCode::closed);
     EXPECT_EQ(_port.write("x"s, 1s).error().code, ErrorCode::closed);
@@ -241,7 +216,7 @@ TEST_F(TestSerialPortLinux, test_unplugged)
 TEST_F(TestSerialPortLinux, test_discard)
 {
     this->open();
-    this->device_send("stale");
+    _device.send("stale");
     auto fd = _port.pollable_fd();
     ASSERT_TRUE(fd.has_value());
     Poll poll(1);
@@ -258,24 +233,24 @@ TEST_F(TestSerialPortLinux, test_port_in_use)
     this->open();
 
     SerialPort second;
-    auto busy = second.open(_path, {});
+    auto busy = second.open(_device.path(), {});
     ASSERT_FALSE(busy.has_value());
     EXPECT_EQ(busy.error().code, ErrorCode::would_block);
 
     _port.close();
-    auto opened = second.open(_path, {});
+    auto opened = second.open(_device.path(), {});
     EXPECT_TRUE(opened.has_value()) << opened.error().message;
 }
 
 TEST_F(TestSerialPortLinux, test_port_held_with_flock)
 {
-    const int holder_fd = ::open(_path.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+    const int holder_fd = ::open(_device.path().c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
     ASSERT_NE(holder_fd, -1);
     Defer close_holder([holder_fd] { ::close(holder_fd); });
     ASSERT_EQ(::flock(holder_fd, LOCK_EX | LOCK_NB), 0);
-    this->device_send("for the holder\n");
+    _device.send("for the holder\n");
 
-    auto busy = _port.open(_path, {});
+    auto busy = _port.open(_device.path(), {});
     ASSERT_FALSE(busy.has_value());
     EXPECT_EQ(busy.error().code, ErrorCode::would_block);
 
@@ -295,7 +270,7 @@ TEST_F(TestSerialPortLinux, test_open_errors)
     EXPECT_EQ(not_serial.error().code, ErrorCode::invalid_argument);
 
     this->open();
-    auto again = _port.open(_path, {});
+    auto again = _port.open(_device.path(), {});
     ASSERT_FALSE(again.has_value());
     EXPECT_EQ(again.error().code, ErrorCode::already_exists);
     EXPECT_TRUE(_port.is_open());
@@ -310,7 +285,7 @@ TEST_F(TestSerialPortLinux, test_move)
     ASSERT_TRUE(moved.is_open());
 
     _port = std::move(moved);
-    this->device_send("moved");
+    _device.send("moved");
     EXPECT_EQ(this->read(1s), "moved");
 }
 

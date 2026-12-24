@@ -6,6 +6,7 @@
 #include <sihd/sys/CrashHandler.hpp>
 #include <sihd/sys/Daemon.hpp>
 #include <sihd/sys/DesktopNotifier.hpp>
+#include <sihd/sys/DevSerial.hpp>
 #include <sihd/sys/DynLib.hpp>
 #include <sihd/sys/EventPoll.hpp>
 #include <sihd/sys/File.hpp>

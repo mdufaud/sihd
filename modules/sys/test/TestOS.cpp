@@ -51,6 +51,16 @@ TEST_F(TestOs, test_os_backtrace)
         EXPECT_EQ(size, 0);
 }
 
+TEST_F(TestOs, test_os_filetime)
+{
+    // 1970-01-01 in ticks of 100 nanoseconds since 1601-01-01
+    constexpr uint64_t unix_epoch_ticks = 116444736000000000;
+
+    EXPECT_EQ(os::filetime_to_timestamp(unix_epoch_ticks), Timestamp(0));
+    EXPECT_EQ(os::filetime_to_timestamp(unix_epoch_ticks + 1), Timestamp(100));
+    EXPECT_EQ(os::filetime_to_duration(10000000), Duration(time::seconds(1)));
+}
+
 TEST_F(TestOs, test_os_resources)
 {
     if constexpr (build::is_emscripten)

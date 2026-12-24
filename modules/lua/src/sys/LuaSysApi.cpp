@@ -10,7 +10,9 @@
 #include <luabridge3/LuaBridge/Vector.h>
 #include <sihd/lua/checked.hpp>
 // clang-format on
+#include <sihd/core/Device.hpp>
 #include <sihd/sys/Bitmap.hpp>
+#include <sihd/sys/DevSerial.hpp>
 #include <sihd/sys/File.hpp>
 #include <sihd/sys/FileMutex.hpp>
 #include <sihd/sys/LineReader.hpp>
@@ -26,6 +28,8 @@
 #include <sihd/sys/screenshot.hpp>
 #include <sihd/sys/signal.hpp>
 #include <sihd/sys/user.hpp>
+#include <sihd/util/Node.hpp>
+#include <sihd/util/SmartNodePtr.hpp>
 #include <sihd/util/build.hpp>
 
 namespace
@@ -547,7 +551,7 @@ void LuaSysApi::load_files(Vm & vm)
                          {
                              // a negative count wraps around past the size
                              const size_t count = static_cast<size_t>(ref);
-                             if (count > view.size())
+                             if (view.size() < count)
                                  return std::unexpected(
                                      Error(ErrorCode::invalid_argument, "write: the count does not fit the string"));
                              view.remove_suffix(count);
@@ -635,6 +639,47 @@ void LuaSysApi::load_tools(Vm & vm)
         .addFunction("is_root", &sihd::sys::user::is_root)
         .addFunction("name", &sihd::sys::user::name)
         .endNamespace()
+        .endNamespace()
+        .endNamespace();
+}
+
+void LuaSysApi::load_devices(Vm & vm)
+{
+    using namespace sihd::util;
+    using sihd::sys::DevSerial;
+
+    luabridge::getGlobalNamespace(vm.lua_state())
+        .beginNamespace("sihd")
+        .beginNamespace("sys")
+        .deriveClass<DevSerial, sihd::core::Device>("DevSerial")
+        .addConstructorFrom<SmartNodePtr<DevSerial>, void(const std::string &, Node *)>()
+        .addFunction("set_device", checked<+[](DevSerial *self, const std::string & path) -> Result<bool> {
+                         return self->set_device(path);
+                     }>)
+        .addFunction("set_baud_rate", checked<+[](DevSerial *self, int baud_rate) -> Result<bool> {
+                         return self->set_baud_rate(baud_rate);
+                     }>)
+        .addFunction("set_data_bits", checked<+[](DevSerial *self, int data_bits) -> Result<bool> {
+                         return self->set_data_bits(data_bits);
+                     }>)
+        .addFunction("set_parity", checked<+[](DevSerial *self, const std::string & parity) -> Result<bool> {
+                         return self->set_parity(parity);
+                     }>)
+        .addFunction("set_stop_bits", checked<+[](DevSerial *self, const std::string & stop_bits) -> Result<bool> {
+                         return self->set_stop_bits(stop_bits);
+                     }>)
+        .addFunction("set_flow_control",
+                     checked<+[](DevSerial *self, const std::string & flow_control) -> Result<bool> {
+                         return self->set_flow_control(flow_control);
+                     }>)
+        .addFunction("set_poll_timeout", checked<+[](DevSerial *self, int milliseconds) -> Result<bool> {
+                         return self->set_poll_timeout(milliseconds);
+                     }>)
+        .addFunction("set_write_timeout", &DevSerial::set_write_timeout)
+        .addFunction("set_buffer_capacity", checked<+[](DevSerial *self, int bytes) -> Result<bool> {
+                         return self->set_buffer_capacity(bytes);
+                     }>)
+        .endClass()
         .endNamespace()
         .endNamespace();
 }

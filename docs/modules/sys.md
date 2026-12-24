@@ -67,6 +67,7 @@ The `sys` module wraps operating-system facilities behind typed C++ APIs: files 
 - `EventPoll`: the `Poll` api where the fds can change during the wait and `stop()` / `request_stop()` end the wait at once. `epoll` with an eventfd wake up on Linux (a pipe on emscripten 6+, from a pthread), `WSAPoll` with a loopback wake up socket on Windows (a spawned process does not inherit it). The constructor throws when the platform poller cannot be created; only the service loop (`start()`) logs. `set_read_fd` returns false for a fd the platform cannot watch (a regular file with epoll), or a new fd past `set_limit` (no limit by default). Used by `TcpServer` (clients added from sender threads) and the Linux `SigWatcher`.
 - `Pty`: pseudo-terminal abstraction; `create` returns the platform implementation: `set_shell`, `set_args`, `set_env`, `set_size`, `spawn`, `read`, `write`, `resize`, `send_eof` (the terminal EOF character, the child keeps its output; a program that switches the terminal to raw mode after it, as readline does at start, never sees it: send it once the program shows its prompt), `wait`, `terminate`. Check `Pty::is_supported()` first. On Windows `read_fd` is -1 (no pollable descriptor) and `spawn` searches the shell as `Process` does.
 - `SerialPort`: serial port (UART, USB adapter, `COM` port): `open(path, Settings)` with the baud rate, data bits, parity, stop bits and flow control (115200 8N1 by default), `read`, `write`, `drain`, `discard`, `pollable_fd` (`not_supported` on Windows). Refuses a port another program holds with `would_block`. See [Serial port and GPIO](#serial-port-and-gpio).
+- `DevSerial`: `core` device around a `SerialPort`: channels `rx`, `tx` and `connected`. See [Serial port and GPIO](#serial-port-and-gpio).
 - `StreamCapture`: captures everything written to a `FILE *` (for example stdout) and returns it with `str()`.
 
 ### Dynamic loading
@@ -324,6 +325,8 @@ int main()
 
 Adapted from `modules/sys/test/linux/TestSerialPortLinux.cpp` and `TestGpioLine.cpp`.
 
+`DevSerial` puts a serial port in a `core` device tree. The bytes received are written to `rx`, the bytes written to `tx` are sent, `connected` tells whether the port is usable. `rx` and `tx` are resizable byte channels of `buffer_capacity` (4096) that notify on every write. Its conf keys are `device`, `baud_rate`, `data_bits`, `parity` (`none`, `odd`, `even`), `stop_bits` (`one`, `two`), `flow_control` (`none`, `hardware`, `software`), `poll_timeout` (100 ms, the longest a stop waits for the reader), `write_timeout` (1000 ms, what a write of `tx` does not send by then is dropped and logged) and `buffer_capacity`. Their setters throw `std::logic_error` while the device runs, `set_write_timeout` aside: it applies at once. A port that does not open fails the start. An unplugged port sets `connected` to false and is not reopened: stop the device, then start it again.
+
 ## D-Bus service
 
 `linux_::dbus::ObjectServer` (`sihd/sys/linux/dbus/ObjectServer.hpp`, or everything through `sihd/sys/linux/dbus.hpp`) turns a connection into a service visible from `busctl` or `gdbus`. It starts no thread: your loop calls `Message::receive` and passes each message to `handle`, which answers the method calls and gives back everything else (signals, `NameLost`, replies).
@@ -482,4 +485,4 @@ On Linux, `make itest m=sys` runs the test binary under `umockdev-wrapper`, as [
 
 ## Scripting
 
-Exposed to Lua (`LuaSysApi`) and Python bindings. `SerialPort` and `linux_::GpioLine` are not.
+Exposed to Lua (`LuaSysApi`) and Python bindings. `SerialPort` and `linux_::GpioLine` are not. `DevSerial` is bound in both; in Lua it derives from the core `Device` and is registered apart, by `LuaSysApi::load_devices` after `LuaCoreApi::load`.

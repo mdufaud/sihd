@@ -20,6 +20,7 @@ It ships as independent libraries (`libsihd_<module>`): OS abstraction, networki
 | [`curl`](docs/modules/curl.md) · [`http`](docs/modules/http.md) | HTTP/WebSocket server, HTTP client |
 | [`ssh`](docs/modules/ssh.md) | SSH client and server, SFTP |
 | [`bt`](docs/modules/bt.md) · [`usb`](docs/modules/usb.md) · [`wifi`](docs/modules/wifi.md) | Bluetooth adapters, scans, GATT client and server, pairing, RFCOMM and L2CAP sockets, advertising; USB devices (descriptors, transfers, hotplug), wifi scans, connections and captured 802.11 frame decoding |
+| [`gps`](docs/modules/gps.md) | GPS fixes from serial NMEA receivers, gpsd and the Windows location service; NMEA 0183 decoding |
 | [`tui`](docs/modules/tui.md) · [`imgui`](docs/modules/imgui.md) | Terminal and Dear ImGui front-ends |
 | [`lua`](docs/modules/lua.md) · [`luabin`](docs/modules/luabin.md) · [`py`](docs/modules/py.md) | Scripting bindings |
 

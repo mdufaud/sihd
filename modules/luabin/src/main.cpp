@@ -34,6 +34,9 @@ void load_available_apis(Vm & vm)
 #if SIHD_LUA_WITH_CORE
     LuaCoreApi::load(vm);
 #endif
+#if SIHD_LUA_WITH_SYS && SIHD_LUA_WITH_CORE
+    LuaSysApi::load_devices(vm);
+#endif
 #if SIHD_LUA_WITH_CSV
     LuaCsvApi::load_all(vm);
 #endif
@@ -48,6 +51,9 @@ void load_available_apis(Vm & vm)
 #endif
 #if SIHD_LUA_WITH_WIFI
     LuaWifiApi::load_all(vm);
+#endif
+#if SIHD_LUA_WITH_GPS
+    LuaGpsApi::load_all(vm);
 #endif
 #if SIHD_LUA_WITH_BT
     LuaBtApi::load_all(vm);
