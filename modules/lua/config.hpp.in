@@ -1,0 +1,7 @@
+#ifndef __SIHD_LUA_CONFIG_HPP__
+#define __SIHD_LUA_CONFIG_HPP__
+
+// one SIHD_LUA_WITH_<MODULE> per compiled binding
+@BINDINGS@
+
+#endif

@@ -1,7 +1,18 @@
+from sbt.core import utils
+
 Import('env')
 
 builder = env.builder()
 conf = env.module_conf()
+
+version = env.app().version
+major, minor, patch = utils.split_version(version)[0].split(".")
+env.build_config_header("config.hpp.in", "sihd/util/config.hpp", {
+    "@MAJOR@": major,
+    "@MINOR@": minor,
+    "@PATCH@": patch,
+    "@VERSION@": version,
+})
 
 srcs = Glob('src/*.cpp')
 

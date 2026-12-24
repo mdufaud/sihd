@@ -14,30 +14,7 @@
 #include <tuple>
 
 #include <sihd/util/Result.hpp>
-#include <sihd/util/macro.hpp>
-
-#if !defined(SIHD_VERSION_MAJOR)
-# define SIHD_VERSION_MAJOR 0
-#endif
-
-#if !defined(SIHD_VERSION_MINOR)
-# define SIHD_VERSION_MINOR 0
-#endif
-
-#if !defined(SIHD_VERSION_PATCH)
-# define SIHD_VERSION_PATCH 0
-#endif
-
-// a string, "-rc.1+build.5": the preprocessor would expand the macro names of a bare suffix
-#if !defined(SIHD_VERSION_SUFFIX)
-# define SIHD_VERSION_SUFFIX ""
-#endif
-
-#define SIHD_VERSION_STRING                                                                                            \
-    __SIHD_STRINGIFY__(SIHD_VERSION_MAJOR)                                                                             \
-    "." __SIHD_STRINGIFY__(SIHD_VERSION_MINOR) "." __SIHD_STRINGIFY__(SIHD_VERSION_PATCH) SIHD_VERSION_SUFFIX
-// 2.34.76 -> 203476, without the suffix
-#define SIHD_VERSION_NUM ((SIHD_VERSION_MAJOR * 100000) + (SIHD_VERSION_MINOR * 100) + (SIHD_VERSION_PATCH))
+#include <sihd/util/config.hpp>
 
 namespace sihd::util
 {
@@ -227,8 +204,7 @@ class Version
         size_t _build_size = 0;
 };
 
-// not inline: the macros may differ between translation units
-constexpr Version sihd_version {SIHD_VERSION_STRING};
+inline constexpr Version sihd_version {SIHD_VERSION_STRING};
 
 } // namespace sihd::util
 

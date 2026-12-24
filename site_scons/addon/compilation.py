@@ -1,4 +1,3 @@
-import re
 import sys
 
 ###############################################################################
@@ -229,15 +228,3 @@ test_web_link = [
 ## demo specifics
 
 demo_extlibs = ['cli11']
-
-
-def configure(app):
-    # depends on app.version, set after the app module is loaded
-    major, minor, patch, suffix = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)([-+].*)?", app.version).groups()
-    app.defines = [
-        "SIHD_VERSION_MAJOR=" + major,
-        "SIHD_VERSION_MINOR=" + minor,
-        "SIHD_VERSION_PATCH=" + patch,
-    ]
-    if suffix:
-        app.defines.append('SIHD_VERSION_SUFFIX=\\"{}\\"'.format(suffix))
