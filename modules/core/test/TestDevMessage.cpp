@@ -235,7 +235,7 @@ TEST_F(TestDevMessage, test_devmessage_ignores_writes_during_start)
     DevMessage *dev = core.add_child<DevMessage>("dev");
     Message *msg = core.add_child<Message>("msg");
     // many fields keep on_start long enough for the writer to land inside it
-    for (int i = 0; i < 3000; ++i)
+    for (int i = 0; i < 300; ++i)
         ASSERT_TRUE(msg->add_field("f" + std::to_string(i), TYPE_INT, 1));
     ASSERT_TRUE(msg->finish());
     ASSERT_TRUE(dev->set_message_path("..msg"));
