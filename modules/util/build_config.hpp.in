@@ -1,0 +1,7 @@
+#ifndef __SIHD_UTIL_BUILD_CONFIG_HPP__
+#define __SIHD_UTIL_BUILD_CONFIG_HPP__
+
+// SIHD_STATIC when the sihd libraries are static
+@STATIC@
+
+#endif

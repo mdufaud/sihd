@@ -13,6 +13,10 @@ env.build_config_header("config.hpp.in", "sihd/util/config.hpp", {
     "@PATCH@": patch,
     "@VERSION@": version,
 })
+# apart from config.hpp: build.hpp is included almost everywhere, a new version must not rebuild it all
+env.build_config_header("build_config.hpp.in", "sihd/util/build_config.hpp", {
+    "@STATIC@": "#define SIHD_STATIC" if builder.build_static_libs else "",
+})
 
 srcs = Glob('src/*.cpp')
 

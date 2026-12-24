@@ -3,6 +3,8 @@
 
 #include <sys/types.h>
 
+#include <sihd/util/build_config.hpp>
+
 #if defined(__LP64__) || defined(_WIN64)
 # define __SIHD_64BITS__
 #else

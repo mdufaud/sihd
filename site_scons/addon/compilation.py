@@ -8,7 +8,6 @@ import sys
 
 flags = ['-Wall', '-Wextra', '-pipe', '-fPIC']
 cxx_flags = ['-std=c++23']
-static_defines = ['SIHD_STATIC']
 
 # out-of-line atomics: 64-bit atomics on armv7, sub-word on riscv
 # arch-wide link requirement (ABI), applied globally via machine option

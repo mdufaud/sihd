@@ -9,6 +9,7 @@
 
 #include <sihd/sys/program.hpp>
 #include <sihd/util/Result.hpp>
+#include <sihd/util/build.hpp>
 
 using enum sihd::util::ErrorCode;
 using namespace sihd::util;
