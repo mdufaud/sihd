@@ -85,6 +85,7 @@
 #include <sihd/util/TokenPattern.hpp>
 #include <sihd/util/Url.hpp>
 #include <sihd/util/Value.hpp>
+#include <sihd/util/Version.hpp>
 #include <sihd/util/Waitable.hpp>
 #include <sihd/util/Worker.hpp>
 #include <sihd/util/ZStringView.hpp>
@@ -105,5 +106,4 @@
 #include <sihd/util/tools.hpp>
 #include <sihd/util/traits.hpp>
 #include <sihd/util/type.hpp>
-#include <sihd/util/version.hpp>
 #endif

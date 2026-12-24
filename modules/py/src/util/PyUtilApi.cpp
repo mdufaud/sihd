@@ -15,11 +15,11 @@
 #include <sihd/util/Scheduler.hpp>
 #include <sihd/util/ServiceController.hpp>
 #include <sihd/util/Splitter.hpp>
+#include <sihd/util/Version.hpp>
 #include <sihd/util/Waitable.hpp>
 #include <sihd/util/thread.hpp>
 #include <sihd/util/time.hpp>
 #include <sihd/util/type.hpp>
-#include <sihd/util/version.hpp>
 
 #include "../expected_caster.hpp"
 

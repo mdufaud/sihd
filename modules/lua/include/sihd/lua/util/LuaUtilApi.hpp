@@ -29,10 +29,10 @@
 #include <sihd/util/StepWorker.hpp>
 #include <sihd/util/Task.hpp>
 #include <sihd/util/Timestamp.hpp>
+#include <sihd/util/Version.hpp>
 #include <sihd/util/Waitable.hpp>
 #include <sihd/util/Worker.hpp>
 #include <sihd/util/endian.hpp>
-#include <sihd/util/version.hpp>
 
 namespace sihd::lua
 {
