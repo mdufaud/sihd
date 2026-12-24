@@ -51,6 +51,8 @@ namespace
 {
 Logger g_lua_logger("sihd::lua");
 
+constexpr const char *node_classes_key = "sihd.node_classes";
+
 // the parent userdata keeps the child one alive, both still collectable together
 void keep_alive(lua_State *state, int nurse, int patient)
 {
@@ -325,6 +327,40 @@ bool LuaUtilApi::_configurable_recursive_set(Configurable *obj, const std::strin
     return false;
 }
 
+void LuaUtilApi::_declare_node_class(lua_State *state, const void *class_key, lua_CFunction push_node)
+{
+    // a derived class does not inherit the metamethods: two handles of a node would differ
+    lua_rawgetp(state, LUA_REGISTRYINDEX, class_key);
+    lua_rawgetp(state, LUA_REGISTRYINDEX, luabridge::detail::getClassRegistryKey<Named>());
+    lua_pushliteral(state, "__eq");
+    lua_pushvalue(state, -1);
+    lua_rawget(state, -3);
+    lua_rawset(state, -4);
+    lua_pop(state, 2);
+
+    luaL_getsubtable(state, LUA_REGISTRYINDEX, node_classes_key);
+    lua_pushcfunction(state, push_node);
+    lua_rawseti(state, -2, static_cast<lua_Integer>(lua_rawlen(state, -2)) + 1);
+    lua_pop(state, 1);
+}
+
+luabridge::LuaRef LuaUtilApi::node_ref(lua_State *state, Named *node)
+{
+    luabridge::LuaRef ref(state);
+    if (node == nullptr)
+        return ref;
+    luaL_getsubtable(state, LUA_REGISTRYINDEX, node_classes_key);
+    for (auto i = static_cast<lua_Integer>(lua_rawlen(state, -1)); i > 0 && ref.isNil(); --i)
+    {
+        lua_rawgeti(state, -1, i);
+        lua_pushlightuserdata(state, node);
+        lua_call(state, 1, 1);
+        ref = luabridge::LuaRef::fromStack(state);
+    }
+    lua_pop(state, 1);
+    return ref;
+}
+
 void LuaUtilApi::load_threading(Vm & vm)
 {
     luabridge::getGlobalNamespace(vm.lua_state())
@@ -552,6 +588,8 @@ void LuaUtilApi::load_threading(Vm & vm)
         .endClass()
         .endNamespace()
         .endNamespace();
+
+    declare_node_classes<LuaScheduler>(vm.lua_state());
 }
 
 void LuaUtilApi::load_tools(Vm & vm)
@@ -837,7 +875,10 @@ void LuaUtilApi::load_base(Vm & vm)
          */
         .beginClass<Node::ChildEntry>("ChildEntry")
         .addPropertyReadWrite("name", &Node::ChildEntry::name)
-        .addPropertyReadWrite("obj", &Node::ChildEntry::obj)
+        .addProperty(
+            "obj",
+            +[](const Node::ChildEntry *self, lua_State *state) { return node_ref(state, self->obj); },
+            +[](Node::ChildEntry *self, Named *obj) { self->obj = obj; })
         .addPropertyReadWrite("ownership", &Node::ChildEntry::ownership)
         .endClass()
         .beginClass<Named>("Named")
@@ -854,7 +895,7 @@ void LuaUtilApi::load_base(Vm & vm)
             +[](const Named *self) -> int64_t { return (int64_t)self; })
         .addFunction(
             "parent",
-            +[](Named *self) -> Node * { return self->parent(); })
+            +[](Named *self, lua_State *state) { return node_ref(state, self->parent()); })
         .addFunction("name", &Named::name)
         .addFunction("full_name", &Named::full_name)
         .addFunction("class_name", &Named::class_name)
@@ -862,18 +903,15 @@ void LuaUtilApi::load_base(Vm & vm)
         .addFunction("full_name", &Named::full_name)
         .addFunction(
             "root",
-            +[](Named *self) -> Node * { return self->root(); })
+            +[](Named *self, lua_State *state) { return node_ref(state, self->root()); })
         .addFunction(
             "find",
-            +[](Named *self, const std::string & path) -> Named * { return self->find(path); })
+            +[](Named *self, const std::string & path, lua_State *state) { return node_ref(state, self->find(path)); })
         .addFunction(
             "__eq",
             +[](const Named *self, const Named *other) -> bool { return self == other; })
         .addIndexMetaMethod([](Named & self, const luabridge::LuaRef & key, lua_State *L) {
-            Named *res = self.find(key.tostring());
-            if (res == nullptr)
-                return luabridge::LuaRef(L, luabridge::LuaNil());
-            return luabridge::LuaRef(L, res);
+            return node_ref(L, self.find(key.tostring()));
         })
         .endClass()
         .deriveClass<Node, Named>("Node")
@@ -887,7 +925,9 @@ void LuaUtilApi::load_base(Vm & vm)
             +[](Node *node) { delete node; })
         .addFunction(
             "get_child",
-            +[](Node *self, const std::string & name) -> Named * { return self->get_child(name); })
+            +[](Node *self, const std::string & name, lua_State *state) {
+                return node_ref(state, self->get_child(name));
+            })
         .addFunction("add_child", checked<+[](Node *self, Named *child, lua_State *state) {
                          auto added = self->add_child(child, false);
                          if (added)
@@ -999,6 +1039,8 @@ void LuaUtilApi::load_base(Vm & vm)
         .endClass()
         .endNamespace()
         .endNamespace();
+
+    declare_node_classes<Named, Node>(vm.lua_state());
 }
 
 void LuaUtilApi::load_all(Vm & vm)

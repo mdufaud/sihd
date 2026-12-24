@@ -440,7 +440,7 @@ void LuaHttpApi::load_base(Vm & vm)
                 self->set_cookie(name, value, opts.isNil() ? "" : opts.tostring());
             })
         .endClass()
-        .beginClass<WebService>("WebService")
+        .deriveClass<WebService, Named>("WebService")
         .addFunction("set_entry_point",
                      // The handler fires on a server worker thread: give it its own LuaCallback (anchored coroutine +
                      // universe-GIL guard, like channel observers) in a shared_ptr, safe across route-table copies
@@ -514,6 +514,8 @@ void LuaHttpApi::load_base(Vm & vm)
         .endClass()
         .endNamespace()
         .endNamespace();
+
+    LuaUtilApi::declare_node_classes<WebService, HttpServer>(vm.lua_state());
 }
 
 } // namespace sihd::lua

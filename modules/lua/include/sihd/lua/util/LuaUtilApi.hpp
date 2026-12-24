@@ -175,6 +175,19 @@ class LuaUtilApi
             return luabridge::LuaRef(state);
         }
 
+        // the classes a node read from the tree can get back, each one after its base
+        template <typename... T>
+        static void declare_node_classes(lua_State *state)
+        {
+            (LuaUtilApi::_declare_node_class(state,
+                                             luabridge::detail::getClassRegistryKey<T>(),
+                                             &LuaUtilApi::_push_node_as<T>),
+             ...);
+        }
+
+        // the node as the most derived class declared, nil for nullptr
+        static luabridge::LuaRef node_ref(lua_State *state, sihd::util::Named *node);
+
         /**
          * sihd wrapped into lua
          */
@@ -468,6 +481,15 @@ class LuaUtilApi
     private:
         LuaUtilApi() = delete;
         ~LuaUtilApi() = delete;
+
+        static void _declare_node_class(lua_State *state, const void *class_key, lua_CFunction push_node);
+
+        template <typename T>
+        static int _push_node_as(lua_State *state)
+        {
+            T *node = dynamic_cast<T *>(static_cast<sihd::util::Named *>(lua_touserdata(state, 1)));
+            return node != nullptr && luabridge::push(state, node) ? 1 : 0;
+        }
 
         static bool
             _configurable_recursive_set(sihd::util::Configurable *obj, const std::string & key, luabridge::LuaRef ref);

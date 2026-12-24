@@ -447,6 +447,21 @@ void LuaCoreApi::load(Vm & vm)
         .endClass()
         .endNamespace()
         .endNamespace();
+
+    LuaUtilApi::declare_node_classes<Device,
+                                     Core,
+                                     Channel,
+                                     ACoreObject,
+                                     DevFilter,
+                                     DevPulsation,
+                                     DevSampler,
+                                     DevWorker,
+                                     DevWorkerPool,
+                                     DevBatcher,
+                                     DevStats,
+                                     DevPlayer,
+                                     DevRecorder,
+                                     DevMessage>(vm.lua_state());
 }
 
 LuaCoreApi::LuaChannelHandler::LuaChannelHandler() = default;

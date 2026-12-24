@@ -682,6 +682,8 @@ void LuaSysApi::load_devices(Vm & vm)
         .endClass()
         .endNamespace()
         .endNamespace();
+
+    LuaUtilApi::declare_node_classes<DevSerial>(vm.lua_state());
 }
 
 void LuaSysApi::load_all(Vm & vm)

@@ -8,6 +8,8 @@ svc:set_entry_point("compute", function(req, resp)
     resp:set_status(200)
     resp:set_plain_content("from-lua:" .. req:text())
 end, "POST")
+assert(server.api:name() == "api")
+assert(server.api:set_entry_point("unused", function() end, "GET") == nil)
 
 svc:set_entry_point("upload", function(req, resp)
     if req:has_multipart() == false then
@@ -23,3 +25,5 @@ svc:set_entry_point("upload", function(req, resp)
     end
     resp:set_status(400)
 end, "POST")
+assert(server.api:name() == "api")
+assert(server.api:set_entry_point("unused", function() end, "GET") == nil)

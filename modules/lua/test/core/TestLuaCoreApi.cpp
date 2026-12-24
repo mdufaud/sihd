@@ -64,6 +64,14 @@ TEST_F(TestLuaCoreApi, test_luacoreapi_devices)
     this->do_script("test/core/lua/test_devices.lua");
 }
 
+TEST_F(TestLuaCoreApi, test_luacoreapi_node_types)
+{
+    LuaUtilApi::load_base(_vm);
+    LuaUtilApi::load_tools(_vm);
+    LuaCoreApi::load(_vm);
+    this->do_script("test/core/lua/test_node_types.lua");
+}
+
 TEST_F(TestLuaCoreApi, test_luacoreapi_devpulsation)
 {
     LuaUtilApi::load_base(_vm);

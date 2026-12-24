@@ -153,6 +153,8 @@ void bind_devices(lua_State *state)
                          return self->set_high_accuracy(active);
                      }>)
         .endClass();
+
+    LuaUtilApi::declare_node_classes<DevNmea, DevGpsd, DevLocator>(state);
 }
 
 } // namespace

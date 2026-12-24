@@ -314,6 +314,8 @@ void LuaNetApi::load_base(Vm & vm)
         .endClass()
         .endNamespace()
         .endNamespace();
+
+    LuaUtilApi::declare_node_classes<DevTcpClient, DevTcpServer, DevUdpSender, DevUdpReceiver>(vm.lua_state());
 }
 
 } // namespace sihd::lua

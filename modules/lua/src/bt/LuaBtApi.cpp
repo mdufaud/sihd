@@ -613,6 +613,8 @@ void LuaBtApi::load_base(Vm & vm)
     bind_local_service(vm.lua_state());
     bind_advertiser(vm.lua_state());
     bind_socket(vm.lua_state());
+
+    LuaUtilApi::declare_node_classes<bt::Scanner, bt::Device, bt::GattServer, bt::Advertiser>(vm.lua_state());
 }
 
 } // namespace sihd::lua

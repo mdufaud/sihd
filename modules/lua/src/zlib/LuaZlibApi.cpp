@@ -150,6 +150,8 @@ void LuaZlibApi::load_base(Vm & vm)
         .endClass()
         .endNamespace()
         .endNamespace();
+
+    LuaUtilApi::declare_node_classes<DevDeflate, DevInflate>(vm.lua_state());
 }
 
 } // namespace sihd::lua
