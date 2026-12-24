@@ -23,6 +23,9 @@ def generate_test_env(builder):
 
 def find_umockdev(env):
     builder = env.builder()
+    # distributions ship it shared only
+    if builder.build_static_libs:
+        return {}
     if builder.build_platform != "linux" or builder.is_cross_building() or shutil.which("pkg-config") is None:
         return {}
     # include paths only: a -pthread from --cflags would break the shared pch
