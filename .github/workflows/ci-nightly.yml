@@ -113,9 +113,11 @@ jobs:
           - id: x64-mingw-static
             dep-args: platform=windows static=1 test=1 demo=1
             make-args: platform=windows static=1 demo=1
-            apt: libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libgl1-mesa-dev libglew-dev libudev-dev libusb-1.0-0-dev libpcap-dev autoconf autoconf-archive automake libtool libltdl-dev wine wine64
+            apt: libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libgl1-mesa-dev libglew-dev libudev-dev libusb-1.0-0-dev libpcap-dev autoconf autoconf-archive automake libtool libltdl-dev
             env: 'py=0'
             llvm-mingw: true
+            wine: true
+            experimental: true # until a night is green with the winehq version below
             emulated-itest: m=json,util,sys,core,csv,zip,zlib,crypto,net,wifi,gps,curl,http,ssh,pcap,usb,bt,tui
           - id: wasm32-emscripten
             dep-args: compiler=em m=util,sys,core,csv,zip,zlib,net demo=1
@@ -191,6 +193,20 @@ jobs:
           sudo mkdir -p /opt/llvm-mingw
           sudo tar -xJf /tmp/llvm-mingw.tar.xz --strip-components=1 -C /opt/llvm-mingw
           echo /opt/llvm-mingw/bin >> "$GITHUB_PATH"
+
+      # noble ships wine 9.0: no CopyFile2, GetIpInterfaceEntry nor GetBestRoute2, and
+      # sihd_http.exe misses a dll. winehq-devel pulls the exact same version of its parts
+      - name: Install wine (winehq.org)
+        if: matrix.wine
+        run: |
+          wget -qO /tmp/winehq.asc https://dl.winehq.org/wine-builds/winehq.key
+          gpg --show-keys --with-colons /tmp/winehq.asc | grep '^fpr' | cut -d: -f10 | head -1 | grep -qx D43F640145369C51D786DDEA76F1A20FF987672F
+          sudo cp /tmp/winehq.asc /etc/apt/keyrings/winehq.asc
+          echo "deb [arch=amd64,i386 signed-by=/etc/apt/keyrings/winehq.asc] https://dl.winehq.org/wine-builds/ubuntu/ noble main" | sudo tee /etc/apt/sources.list.d/winehq.list
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -qq
+          sudo apt-get install -y winehq-devel=11.23~noble-1
+          wine --version
 
       - name: Install clang (llvm.org)
         if: matrix.clang-llvm
