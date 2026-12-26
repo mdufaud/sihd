@@ -290,11 +290,7 @@ Result<void>
     GattServer::notify(const std::string & service_uuid, const std::string & characteristic_uuid, ArrUByteView value)
 {
     winrt::Apartment apartment;
-    auto entered = apartment.entered();
-    SIHD_UNEXPECTED_RETURN(entered);
-    auto buffer = winrt::make_buffer(value);
-    SIHD_UNEXPECTED_RETURN(buffer);
-
+    ComPtr<streams::IBuffer> buffer;
     ComPtr<gatt::IGattLocalCharacteristic> local;
     {
         std::lock_guard sink_lock(_impl->sink_mutex);
@@ -308,13 +304,18 @@ Result<void>
         if ((found->characteristic.properties & (GattCharacteristic::notify | GattCharacteristic::indicate)) == 0)
             return std::unexpected(
                 Error(invalid_argument, "characteristic {} neither notifies nor indicates", characteristic_uuid));
+        auto entered = apartment.entered();
+        SIHD_UNEXPECTED_RETURN(entered);
+        auto made = winrt::make_buffer(value);
+        SIHD_UNEXPECTED_RETURN(made);
+        buffer = *made;
         found->value.assign(value.begin(), value.end());
         local = found->local;
     }
 
     ComPtr<foundation::IAsyncOperation<foundation::Collections::IVectorView<gatt::GattClientNotificationResult *> *>>
         notifying;
-    const HRESULT hr = local->NotifyValueAsync(buffer->Get(), &notifying);
+    const HRESULT hr = local->NotifyValueAsync(buffer.Get(), &notifying);
     if (FAILED(hr))
         return std::unexpected(winrt::error_of(hr, "gatt notification"));
     auto notified = winrt::await(notifying, call_timeout, "gatt notification");
