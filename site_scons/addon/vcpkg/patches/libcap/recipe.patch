@@ -1,0 +1,9 @@
+diff --git a/portfile.cmake b/portfile.cmake
+--- a/portfile.cmake
++++ b/portfile.cmake
+@@ -11,2 +11,5 @@
+ 
++# zig cc: -shared is a driver flag, forwarded to the linker it is refused
++vcpkg_replace_string("${SOURCE_PATH}/Make.Rules" " -Wl,-shared" "")
++
+ file(COPY "${CMAKE_CURRENT_LIST_DIR}/configure" DESTINATION "${SOURCE_PATH}")

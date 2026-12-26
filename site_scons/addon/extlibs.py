@@ -160,6 +160,11 @@ vcpkg_ports = {
         # and the real shared link dies on libsocket, which no linux target ships
         "recipe_patches": ["patches/curl/recipe.patch"],
     },
+    "libcap": {
+        # zig only: zig cc refuses the -Wl,-shared of its makefile
+        "compilers": ["zig"],
+        "recipe_patches": ["patches/libcap/recipe.patch"],
+    },
     "libssh": {
         # zig only: fresh gcc builds under cmake 4.4.3 regress (ProxyCommand probe)
         "compilers": ["zig"],
