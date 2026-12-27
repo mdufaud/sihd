@@ -113,9 +113,10 @@ jobs:
           - id: x64-mingw-static
             dep-args: platform=windows static=1 test=1 demo=1
             make-args: platform=windows static=1 demo=1
-            apt: libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libgl1-mesa-dev libglew-dev libudev-dev libusb-1.0-0-dev libpcap-dev autoconf autoconf-archive automake libtool libltdl-dev wine wine64
+            apt: libx11-dev libxcursor-dev libxrandr-dev libxinerama-dev libxi-dev libgl1-mesa-dev libglew-dev libudev-dev libusb-1.0-0-dev libpcap-dev autoconf autoconf-archive automake libtool libltdl-dev
             env: 'py=0'
             llvm-mingw: true
+            wine: true
             emulated-itest: m=json,util,sys,core,csv,zip,zlib,crypto,net,wifi,gps,curl,http,ssh,pcap,usb,bt,tui
           - id: wasm32-emscripten
             dep-args: compiler=em m=util,sys,core,csv,zip,zlib,net demo=1
@@ -162,6 +163,21 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ${{ matrix.apt }}
+
+      # noble's wine 9.0 lacks CopyFile2, GetIpInterfaceEntry and dlls the tests import
+      - name: Install wine (winehq)
+        if: matrix.wine
+        env:
+          WINE_VERSION: 11.23~noble-1
+        run: |
+          curl -fsSL https://dl.winehq.org/wine-builds/winehq.key -o /tmp/winehq.key
+          echo "d965d646defe94b3dfba6d5b4406900ac6c81065428bf9d9303ad7a72ee8d1b8  /tmp/winehq.key" | sha256sum --check
+          sudo install -D -m 644 /tmp/winehq.key /etc/apt/keyrings/winehq-archive.key
+          echo "deb [signed-by=/etc/apt/keyrings/winehq-archive.key] https://dl.winehq.org/wine-builds/ubuntu noble main" | sudo tee /etc/apt/sources.list.d/winehq.list
+          sudo dpkg --add-architecture i386
+          sudo apt-get update
+          sudo apt-get install -y winehq-devel="$WINE_VERSION" wine-devel="$WINE_VERSION" wine-devel-amd64="$WINE_VERSION" wine-devel-i386:i386="$WINE_VERSION"
+          wine --version
 
       # C++23 deducing this needs gcc >= 14; noble ships gcc-13 as its default
       # and in the distro cross toolchains
