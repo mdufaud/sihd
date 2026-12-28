@@ -23,6 +23,8 @@ extlibs = {
     "libcap": "2.78",
     "libuv": "1.53.0",
     "zlib": "1.4",
+    # mqtt
+    "mosquitto": "2.1.4",
     # pcap
     "libpcap": "1.10.7",
     # usb
@@ -169,6 +171,28 @@ vcpkg_ports = {
         # zig only: fresh gcc builds under cmake 4.4.3 regress (arm64-dynamic shared link)
         "compilers": ["zig"],
         "recipe_patches": ["patches/libzip/recipe.patch"],
+    },
+    "mosquitto": {
+        # the registry stops at 2.0.22
+        "patches": [
+            "patches/mosquitto/mingw-pthreads.patch",
+            "patches/mosquitto/static-libraries.patch",
+            "patches/mosquitto/reconnect-state.patch",
+        ],
+        "remove_patches": ["linkage-and-export.diff"],
+        "manifest": {
+            "version": "2.1.4",
+            "port-version": 0,
+            "dependencies": [
+                "cjson",
+                "openssl",
+                "pthreads",
+                "uthash",
+                {"name": "vcpkg-cmake", "host": True},
+                {"name": "vcpkg-cmake-config", "host": True},
+            ],
+        },
+        "recipe_patches": ["patches/mosquitto/recipe.patch"],
     },
     # glfw3/sdl3 probe X11/Wayland headers with cmake FindX11 at configure time
     # without declaring them all: on cross-linux the two-phase foundation install can

@@ -1,0 +1,158 @@
+diff --git a/lib/connect.c b/lib/connect.c
+--- a/lib/connect.c
++++ b/lib/connect.c
+@@ -18,6 +18,7 @@
+ 
+ #include "config.h"
+ 
++#include <errno.h>
+ #include <string.h>
+ 
+ #ifdef WIN32
+@@ -92,6 +93,10 @@
+ 	mosq->port = (uint16_t)port;
+ 
+ 	mosq->keepalive = (uint16_t)keepalive;
++	/* A v5 CONNACK restricts these for its own connection only: back to the mosquitto_new() defaults */
++	mosq->max_qos = 2;
++	mosq->maximum_packet_size = 0;
++	mosq->msgs_out.inflight_maximum = 20;
+ 	mosq->msgs_in.inflight_quota = mosq->msgs_in.inflight_maximum;
+ 	mosq->msgs_out.inflight_quota = mosq->msgs_out.inflight_maximum;
+ 	mosq->retain_available = 1;
+@@ -276,8 +281,11 @@
+ 	}
+ 	char address[1024];
+ 	uint16_t port;
++	/* getpeername() on the invalid socket of a failed connect() would replace its errno by EBADF */
++	const int connect_errno = errno;
+ 	get_address(mosq->sock, address, 1024, &port);
+ 	if(rc>0){
++		errno = connect_errno;
+ 		mosquitto__set_state(mosq, mosq_cs_connect_pending);
+ 		return rc;
+ 	}
+diff --git a/lib/handle_connack.c b/lib/handle_connack.c
+--- a/lib/handle_connack.c
++++ b/lib/handle_connack.c
+@@ -110,6 +110,10 @@
+ 
+ 	mosq->msgs_out.inflight_quota = mosq->msgs_out.inflight_maximum;
+ 	message__reconnect_reset(mosq, true);
++	/* No session on the broker: it will not release these, and may reuse their ids */
++	if(reason_code == MQTT_RC_SUCCESS && !(connect_flags & 0x01)){
++		message__cleanup_incoming(mosq);
++	}
+ 
+ 	log__printf(mosq, MOSQ_LOG_DEBUG, "Client %s received CONNACK (%d)", mosq->id, reason_code);
+ 	if(reason_code == MQTT_RC_SUCCESS){
+diff --git a/lib/handle_publish.c b/lib/handle_publish.c
+--- a/lib/handle_publish.c
++++ b/lib/handle_publish.c
+@@ -95,6 +95,7 @@
+ 	uint16_t slen;
+ 	mosquitto_property *properties = NULL;
+ 	uint16_t topic_alias = 0;
++	bool pending = false;
+ 
+ 	assert(mosq);
+ 
+@@ -124,14 +125,6 @@
+ 	}
+ 
+ 	if(message->msg.qos > 0){
+-		if(mosq->protocol == mosq_p_mqtt5){
+-			if(mosq->msgs_in.inflight_quota == 0){
+-				message__cleanup(&message);
+-				/* FIXME - should send a DISCONNECT here */
+-				return MOSQ_ERR_PROTOCOL;
+-			}
+-		}
+-
+ 		rc = packet__read_uint16(&mosq->in_packet, &mid);
+ 		if(rc){
+ 			message__cleanup(&message);
+@@ -142,6 +135,13 @@
+ 			return MOSQ_ERR_PROTOCOL;
+ 		}
+ 		message->msg.mid = (int)mid;
++		/* A QoS 2 message sent again before its PUBREL already holds its place in the receive quota */
++		pending = message->msg.qos == 2 && message__in_exists(mosq, mid);
++		if(mosq->protocol == mosq_p_mqtt5 && mosq->msgs_in.inflight_quota == 0 && !pending){
++			message__cleanup(&message);
++			/* FIXME - should send a DISCONNECT here */
++			return MOSQ_ERR_PROTOCOL;
++		}
+ 	}
+ 
+ 	if(mosq->protocol == mosq_p_mqtt5){
+@@ -205,6 +205,11 @@
+ 			mosquitto_property_free_all(&properties);
+ 			return rc;
+ 		case 2:
++			if(pending){
++				message__cleanup(&message);
++				mosquitto_property_free_all(&properties);
++				return send__pubrec(mosq, mid, 0, NULL);
++			}
+ 			message->properties = properties;
+ 			util__decrement_receive_quota(mosq);
+ 			rc = send__pubrec(mosq, mid, 0, NULL);
+diff --git a/lib/messages_mosq.c b/lib/messages_mosq.c
+--- a/lib/messages_mosq.c
++++ b/lib/messages_mosq.c
+@@ -64,6 +64,42 @@
+ }
+ 
+ 
++void message__cleanup_incoming(struct mosquitto *mosq)
++{
++	struct mosquitto_message_all *cur, *tmp;
++
++	assert(mosq);
++
++	COMPAT_pthread_mutex_lock(&mosq->msgs_in.mutex);
++	DL_FOREACH_SAFE(mosq->msgs_in.inflight, cur, tmp){
++		DL_DELETE(mosq->msgs_in.inflight, cur);
++		message__cleanup(&cur);
++	}
++	mosq->msgs_in.queue_len = 0;
++	mosq->msgs_in.inflight_quota = mosq->msgs_in.inflight_maximum;
++	COMPAT_pthread_mutex_unlock(&mosq->msgs_in.mutex);
++}
++
++
++bool message__in_exists(struct mosquitto *mosq, uint16_t mid)
++{
++	struct mosquitto_message_all *cur;
++	bool found = false;
++
++	assert(mosq);
++
++	COMPAT_pthread_mutex_lock(&mosq->msgs_in.mutex);
++	DL_FOREACH(mosq->msgs_in.inflight, cur){
++		if(cur->msg.mid == mid){
++			found = true;
++			break;
++		}
++	}
++	COMPAT_pthread_mutex_unlock(&mosq->msgs_in.mutex);
++	return found;
++}
++
++
+ int mosquitto_message_copy(struct mosquitto_message *dst, const struct mosquitto_message *src)
+ {
+ 	if(!dst || !src){
+diff --git a/lib/messages_mosq.h b/lib/messages_mosq.h
+--- a/lib/messages_mosq.h
++++ b/lib/messages_mosq.h
+@@ -23,6 +23,8 @@
+ 
+ void message__cleanup_all(struct mosquitto *mosq);
+ void message__cleanup(struct mosquitto_message_all **message);
++void message__cleanup_incoming(struct mosquitto *mosq);
++bool message__in_exists(struct mosquitto *mosq, uint16_t mid);
+ int message__delete(struct mosquitto *mosq, uint16_t mid, enum mosquitto_msg_direction dir, int qos);
+ int message__queue(struct mosquitto *mosq, struct mosquitto_message_all *message, enum mosquitto_msg_direction dir);
+ void message__reconnect_reset(struct mosquitto *mosq, bool update_quota_only);

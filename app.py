@@ -185,6 +185,20 @@ modules = {
         ],
         "windows-shared-libs": ['websockets', 'psl'],
     },
+    "mqtt": {
+        # emscripten has no raw TCP
+        "exclude-platforms": ["web"],
+        "depends": ['crypto'],
+        "test-depends": ['net'],
+        "extlibs": ['mosquitto'],
+        "shared-libs": ['mosquitto'],
+        # windows builds libmosquitto_common as its own dll, the other targets merge it
+        "windows-shared-libs": ['mosquitto_common'],
+        "static-libs": ['mosquitto_static'],
+        "export-shared-libs": ['mosquitto'],
+        "export-windows-shared-libs": ['mosquitto_common'],
+        "export-static-libs": ['mosquitto_static'],
+    },
     "pcap": {
         "exclude-platforms": ["web"],
         "depends": ['net'],

@@ -1,0 +1,53 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 2d12ce8..977eb86 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -40,6 +40,10 @@ function(option_env name description value)
+ endfunction()
+ 
+ add_library(common-options INTERFACE)
++if(WITH_STATIC_LIBRARIES)
++	# the libcommon objects go into the static client, they must not be dllimport
++	target_compile_definitions(common-options INTERFACE LIBMOSQUITTO_STATIC)
++endif()
+ if(NOT WIN32)
+ 	target_compile_options(common-options INTERFACE -Wall -Wextra -Wconversion)
+ endif()
+diff --git a/include/mosquitto/libcommon.h b/include/mosquitto/libcommon.h
+index e607020..345f885 100644
+--- a/include/mosquitto/libcommon.h
++++ b/include/mosquitto/libcommon.h
+@@ -26,7 +26,7 @@ Contributors:
+ extern "C" {
+ #endif
+ 
+-#ifdef WIN32
++#if defined(WIN32) && !defined(LIBMOSQUITTO_STATIC)
+ #  ifdef libmosquitto_common_EXPORTS
+ #    define libmosqcommon_EXPORT __declspec(dllexport)
+ #  else
+diff --git a/lib/CMakeLists.txt b/lib/CMakeLists.txt
+index 44d34dc..f5fc03f 100644
+--- a/lib/CMakeLists.txt
++++ b/lib/CMakeLists.txt
+@@ -119,11 +119,15 @@ if(UNIX AND NOT APPLE AND NOT AIX)
+ 	)
+ endif()
+ 
+-custom_install(TARGETS libmosquitto
+-	RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+-	ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+-	LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+-)
++if(WITH_STATIC_LIBRARIES)
++	set_target_properties(libmosquitto PROPERTIES EXCLUDE_FROM_ALL ON)
++else()
++	custom_install(TARGETS libmosquitto
++		RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
++		ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
++		LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
++	)
++endif()
+ 
+ if(WITH_STATIC_LIBRARIES)
+ 	add_library(libmosquitto_static STATIC ${C_SRC})

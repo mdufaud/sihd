@@ -12,6 +12,7 @@ SIHD is split into modules. Each module is a library `libsihd_<module>` with hea
 | [`curl`](modules/curl.md) | libcurl transfer wrapper | util, curl |
 | [`net`](modules/net.md) | Sockets, TCP/UDP/ICMP, TLS, DNS, interfaces, routes, VPN detection, network monitoring | crypto |
 | [`http`](modules/http.md) | HTTP/WebSocket server, HTTP client | curl, net, libwebsockets, libuv, zlib, openssl |
+| [`mqtt`](modules/mqtt.md) | MQTT 3.1.1 and 5 client over TCP and TLS, broker to channels device | crypto, libmosquitto |
 | [`pcap`](modules/pcap.md) | Packet capture, injection, capture files, Android VPN capture | net, libpcap |
 | [`csv`](modules/csv.md) | CSV reading/writing, channel recording | sys |
 | [`zip`](modules/zip.md) | Archive compression and encryption | sys, libzip |

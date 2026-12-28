@@ -18,6 +18,7 @@ It ships as independent libraries (`libsihd_<module>`): OS abstraction, networki
 | [`crypto`](docs/modules/crypto.md) | Keys, certificates, OCSP/CRL revocation, TLS context, ciphers, digests, password hashes |
 | [`net`](docs/modules/net.md) · [`pcap`](docs/modules/pcap.md) | Sockets, TCP/UDP/ICMP, TLS, DNS, connection detection (routes, VPN, monitoring), packet capture and injection |
 | [`curl`](docs/modules/curl.md) · [`http`](docs/modules/http.md) | HTTP/WebSocket server, HTTP client |
+| [`mqtt`](docs/modules/mqtt.md) | MQTT 3.1.1 and 5 client, broker to channels device |
 | [`ssh`](docs/modules/ssh.md) | SSH client and server, SFTP |
 | [`bt`](docs/modules/bt.md) · [`usb`](docs/modules/usb.md) · [`wifi`](docs/modules/wifi.md) | Bluetooth adapters, scans, GATT client and server, pairing, RFCOMM and L2CAP sockets, advertising; USB devices (descriptors, transfers, hotplug), wifi scans, connections and captured 802.11 frame decoding |
 | [`gps`](docs/modules/gps.md) | GPS fixes from serial NMEA receivers, gpsd and the Windows location service; NMEA 0183 decoding |
