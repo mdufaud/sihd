@@ -61,11 +61,12 @@ Result<void> Socket::_check_stream() const
 
 Result<void> Socket::_check_listening() const
 {
-    if (!this->is_open())
-        return std::unexpected(Error(closed, "bluetooth socket is closed"));
-    if (!this->is_listening())
+    // listening first: a concurrent close() between the two reads must give closed
+    if (this->is_listening())
+        return {};
+    if (this->is_open())
         return std::unexpected(Error(invalid_argument, "bluetooth socket is not listening"));
-    return {};
+    return std::unexpected(Error(closed, "bluetooth socket is closed"));
 }
 
 } // namespace sihd::bt
