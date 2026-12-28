@@ -9,6 +9,7 @@
 #include <sihd/util/build.hpp>
 
 #include "crypto_test_helpers.hpp"
+#include <openssl/pem.h>
 
 using namespace sihd::util;
 using enum sihd::util::ErrorCode;
@@ -94,6 +95,31 @@ TEST_F(TestPrivateKey, load_pem_not_found)
     const auto bad = key.load_pem_string("not a pem");
     ASSERT_FALSE(bad.has_value());
     EXPECT_EQ(bad.error().code, invalid_argument);
+}
+
+TEST_F(TestPrivateKey, load_pem_encrypted)
+{
+    sihd::sys::TmpDir dir;
+    const std::string path = sihd::sys::fs::combine(dir.path(), "encrypted.pem");
+    PrivateKey key;
+    ASSERT_TRUE(key.generate_ec());
+    std::string passphrase = "passphrase";
+    BIO *bio = BIO_new_file(path.c_str(), "w");
+    ASSERT_NE(bio, nullptr);
+    const int written = PEM_write_bio_PrivateKey(bio,
+                                                 static_cast<EVP_PKEY *>(key.native()),
+                                                 EVP_aes_256_cbc(),
+                                                 nullptr,
+                                                 0,
+                                                 nullptr,
+                                                 passphrase.data());
+    BIO_free(bio);
+    ASSERT_EQ(written, 1);
+
+    // refused, never a passphrase asked on the terminal
+    PrivateKey loaded;
+    EXPECT_FALSE(loaded.load_pem(path));
+    EXPECT_FALSE(loaded);
 }
 
 TEST_F(TestPrivateKey, copy)
