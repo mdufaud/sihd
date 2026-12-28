@@ -7,6 +7,7 @@ namespace sihd::sys
 {
 
 class Bitmap;
+class BrokenPipeGuard;
 enum class Cap;
 class CapabilitySet;
 class CrashHandler;

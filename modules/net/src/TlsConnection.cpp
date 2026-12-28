@@ -7,8 +7,8 @@
 #include <sihd/net/Socket.hpp>
 #include <sihd/net/TlsConnection.hpp>
 #include <sihd/net/ip.hpp>
+#include <sihd/sys/BrokenPipeGuard.hpp>
 #include <sihd/sys/Poll.hpp>
-#include <sihd/sys/SigThreadBlocker.hpp>
 #include <sihd/sys/platform.hpp>
 #include <sihd/util/Clocks.hpp>
 #include <sihd/util/Defer.hpp>
@@ -37,21 +37,9 @@ SSL *as_ssl(void *h)
     return static_cast<SSL *>(h);
 }
 
-#if !defined(__SIHD_WINDOWS__) && !defined(__SIHD_EMSCRIPTEN__)
-// SSL calls that write cannot take MSG_NOSIGNAL: a SIGPIPE raised inside stays pending and is drained
-struct SigpipeGuard
-{
-        sihd::sys::SigThreadBlocker blocker {SIGPIPE};
-};
-#else
-struct SigpipeGuard
-{
-};
-#endif
-
 int handshake_once(SSL *ssl, bool is_connect)
 {
-    [[maybe_unused]] SigpipeGuard sigpipe_guard;
+    const sihd::sys::BrokenPipeGuard broken_pipe_guard;
     return is_connect ? SSL_connect(ssl) : SSL_accept(ssl);
 }
 
@@ -283,7 +271,7 @@ Result<size_t> TlsConnection::read(void *buf, size_t len)
 {
     if (!_handle)
         return std::unexpected(Error(ErrorCode::not_initialized, "no TLS connection"));
-    [[maybe_unused]] SigpipeGuard sigpipe_guard;
+    const sihd::sys::BrokenPipeGuard broken_pipe_guard;
     ERR_clear_error();
     int ret = SSL_read(as_ssl(_handle.get()), buf, static_cast<int>(std::min<size_t>(len, INT_MAX)));
     if (ret <= 0)
@@ -302,7 +290,7 @@ Result<size_t> TlsConnection::write(const void *buf, size_t len)
 {
     if (!_handle)
         return std::unexpected(Error(ErrorCode::not_initialized, "no TLS connection"));
-    [[maybe_unused]] SigpipeGuard sigpipe_guard;
+    const sihd::sys::BrokenPipeGuard broken_pipe_guard;
     ERR_clear_error();
     int ret = SSL_write(as_ssl(_handle.get()), buf, static_cast<int>(std::min<size_t>(len, INT_MAX)));
     if (ret <= 0)
@@ -319,7 +307,7 @@ Result<void> TlsConnection::shutdown() const
 {
     if (!_handle)
         return std::unexpected(Error(ErrorCode::not_initialized, "no TLS connection"));
-    [[maybe_unused]] SigpipeGuard sigpipe_guard;
+    const sihd::sys::BrokenPipeGuard broken_pipe_guard;
     ERR_clear_error();
     if (SSL_is_init_finished(as_ssl(_handle.get())))
         SSL_shutdown(as_ssl(_handle.get()));

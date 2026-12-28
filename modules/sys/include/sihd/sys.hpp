@@ -3,6 +3,7 @@
 
 #include <sihd/sys/App.hpp>
 #include <sihd/sys/Bitmap.hpp>
+#include <sihd/sys/BrokenPipeGuard.hpp>
 #include <sihd/sys/CrashHandler.hpp>
 #include <sihd/sys/Daemon.hpp>
 #include <sihd/sys/DesktopNotifier.hpp>

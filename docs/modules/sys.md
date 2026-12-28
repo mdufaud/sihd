@@ -56,6 +56,7 @@ The `sys` module wraps operating-system facilities behind typed C++ APIs: files 
 - `SigWatcher`: observable watcher that runs a worker thread and calls a callback when watched signals arrive: `add_signal` and `rm_signal` (before `start` only), `set_polling_frequency`, `start`, `stop`, `is_running`. Uses `signalfd` on Linux (`stop` wakes it; a signal taken by a thread that does not block it is seen at the next polling interval) and `sigwait` on other POSIX systems. `stop` from the callback throws `std::logic_error`.
 - `SigWaiter`: waits for one configured signal up to a timeout (`Conf`): `received_signal`.
 - `SigThreadBlocker`: RAII guard that blocks signals on the calling thread (POSIX-only).
+- `BrokenPipeGuard`: RAII guard under which a write to a closed pipe or socket fails instead of killing the process with `SIGPIPE`, for libraries whose writes cannot take `MSG_NOSIGNAL` (OpenSSL). Same api everywhere, does nothing on Windows and web.
 
 ### Inter-process communication and I/O
 
