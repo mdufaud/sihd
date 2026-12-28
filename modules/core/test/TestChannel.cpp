@@ -391,6 +391,24 @@ TEST_F(TestChannel, test_channel_resizable)
     EXPECT_FALSE(channel.write(too_big));
 }
 
+TEST_F(TestChannel, test_channel_resizable_repeated_empty_write)
+{
+    Channel channel("chan", "byte", size_t {0});
+    channel.set_resizable(true);
+    channel.set_write_on_change(false);
+
+    ChannelWaiter waiter(&channel);
+    ArrByte empty;
+
+    EXPECT_TRUE(channel.write(empty));
+    EXPECT_EQ(channel.size(), 0u);
+    EXPECT_EQ(waiter.notifications(), 1u);
+
+    EXPECT_TRUE(channel.write(empty));
+    EXPECT_EQ(channel.size(), 0u);
+    EXPECT_EQ(waiter.notifications(), 2u);
+}
+
 TEST_F(TestChannel, test_channel_not_resizable)
 {
     Channel channel("chan", "byte", 4);

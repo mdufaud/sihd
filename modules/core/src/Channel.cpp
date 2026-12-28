@@ -307,8 +307,9 @@ bool Channel::_write(const ArrByteView & arr_view, size_t byte_offset, bool fit_
             return false;
         if (!resized && _write_change_only && _array_ptr->is_bytes_equal(arr_view, {(ssize_t)byte_offset}))
             return true;
-        // an empty whole write only shrinks a resizable channel
-        ret = (resized && arr_view.byte_size() == 0) || _array_ptr->copy_from_bytes(arr_view, {(ssize_t)byte_offset});
+        // an empty whole write on a resizable channel has no bytes to copy
+        ret = (_resizable && fit_size && arr_view.byte_size() == 0)
+              || _array_ptr->copy_from_bytes(arr_view, {(ssize_t)byte_offset});
         if (ret)
             this->_do_timestamp();
     }
