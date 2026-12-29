@@ -10,6 +10,7 @@ SIHD is split into modules. Each module is a library `libsihd_<module>` with hea
 | [`sys`](modules/sys.md) | OS abstraction: files, processes, IPC, signals, serial ports, GPIO lines, dynamic loading, device trees from JSON, clipboard, screenshot, input injection, desktop notifications, keyring, sleep inhibition, open files and URIs, users, Linux/Windows-only APIs | core |
 | [`crypto`](modules/crypto.md) | Keys, certificates, OCSP/CRL revocation, TLS context, ciphers, digests, password hashes, signatures | sys, openssl |
 | [`curl`](modules/curl.md) | libcurl transfer wrapper | util, curl |
+| [`smtp`](modules/smtp.md) | Mail composition (MIME, attachments) and sending over SMTP with STARTTLS or SMTPS | curl |
 | [`net`](modules/net.md) | Sockets, TCP/UDP/ICMP, TLS, DNS, interfaces, routes, VPN detection, network monitoring | crypto |
 | [`http`](modules/http.md) | HTTP/WebSocket server, HTTP client | curl, net, libwebsockets, libuv, zlib, openssl |
 | [`mqtt`](modules/mqtt.md) | MQTT 3.1.1 and 5 client over TCP and TLS, broker to channels device | crypto, libmosquitto |

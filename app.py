@@ -122,6 +122,12 @@ modules = {
         ],
         "windows-shared-libs": ['curl'],
     },
+    "smtp": {
+        # pruning curl does not drop its dependents
+        "exclude-platforms": ["web", "android"],
+        "depends": ['curl'],
+        "test-depends": ['net'],
+    },
     "net": {
         # emscripten proxies neither poll() nor raw sockets
         "exclude-platforms": ["web"],
