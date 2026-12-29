@@ -131,7 +131,7 @@ TEST_F(TestIcmp, test_icmp_ipv4)
 
 TEST_F(TestIcmp, test_icmp_ipv6)
 {
-    _host_ipaddr = IpAddr("::1");
+    _host_ipaddr = dns::find("google.com", true).value();
     IcmpSender sender("icmp-sender");
     sender.set_echo(); // to open SOCK_DGRAM on IPv6 thus avoiding raw socket requirement
     ASSERT_TRUE(sender.open_socket(true).has_value());
