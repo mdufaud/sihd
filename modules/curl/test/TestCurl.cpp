@@ -370,6 +370,27 @@ TEST(TestCurl, test_request_custom_method_refuses_line_breaks)
     EXPECT_EQ(refused.error().code, invalid_argument);
 }
 
+TEST(TestCurl, test_request_mail_envelope)
+{
+    Request request;
+
+    const auto sender_refused = request.set_mail_from("a@example.com>\r\nRCPT TO:<b@example.com");
+    ASSERT_FALSE(sender_refused.has_value());
+    EXPECT_EQ(sender_refused.error().code, invalid_argument);
+    EXPECT_EQ(sender_refused.error().message, "line break in the mail sender");
+
+    const auto rcpt_refused = request.set_mail_rcpt({"a@example.com", std::string("b@example.com\0", 14)});
+    ASSERT_FALSE(rcpt_refused.has_value());
+    EXPECT_EQ(rcpt_refused.error().code, invalid_argument);
+    EXPECT_EQ(rcpt_refused.error().message, "line break in a mail recipient");
+
+    EXPECT_TRUE(request.set_mail_from(""));
+    EXPECT_TRUE(request.set_mail_from("a@example.com"));
+    EXPECT_TRUE(request.set_mail_rcpt({}));
+    EXPECT_TRUE(request.set_mail_rcpt({"a@example.com", "b@example.com"}));
+    EXPECT_TRUE(request.set_use_ssl(UseSsl::All));
+}
+
 TEST(TestCurl, test_redact_url_masks_userinfo_and_control_characters)
 {
     EXPECT_EQ(redact_url("http://user:pw@host:80/a@b"), "http://***@host:80/a@b");

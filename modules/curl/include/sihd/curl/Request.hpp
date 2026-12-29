@@ -37,6 +37,15 @@ enum class Proxy
     Socks5,
 };
 
+// TLS demanded from a protocol that upgrades with STARTTLS (smtp, imap, pop3, ftp)
+enum class UseSsl
+{
+    None,
+    Try,
+    Control,
+    All,
+};
+
 class HeaderList;
 class Mime;
 
@@ -100,6 +109,10 @@ class Request
         sihd::util::Result<void> set_accept_encoding(const std::string & encoding);
         sihd::util::Result<void> clear_accept_encoding();
         sihd::util::Result<void> set_http_2_tls(bool on);
+        sihd::util::Result<void> set_use_ssl(UseSsl level);
+        // bare addresses: curl adds the angle brackets, an empty sender is the null reverse-path
+        sihd::util::Result<void> set_mail_from(const std::string & address);
+        sihd::util::Result<void> set_mail_rcpt(const std::vector<std::string> & addresses);
 
         sihd::util::Result<void> set_cookie_engine();
         sihd::util::Result<void> add_cookie(const std::string & cookie_line);

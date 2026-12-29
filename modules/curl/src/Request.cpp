@@ -40,6 +40,7 @@ struct ErrorResolver<CURLcode>
                 case CURLE_REMOTE_ACCESS_DENIED:
                     return ErrorCode::permission_denied;
                 case CURLE_UNSUPPORTED_PROTOCOL:
+                case CURLE_USE_SSL_FAILED:
                     return ErrorCode::not_supported;
                 case CURLE_URL_MALFORMAT:
                     return ErrorCode::invalid_argument;
@@ -239,6 +240,7 @@ struct Request::Impl
 
         std::unique_ptr<curl_slist, SlistFree> header_list;
         std::unique_ptr<curl_slist, SlistFree> resolve_list;
+        std::unique_ptr<curl_slist, SlistFree> mail_rcpt_list;
         curl_mime *mime = nullptr;
 
         std::string url;
@@ -253,6 +255,7 @@ struct Request::Impl
         std::string cookie_jar;
         std::string cookies_file;
         std::string cookie_line;
+        std::string mail_from;
 
         Callbacks callbacks;
 
@@ -539,6 +542,45 @@ Result<void> Request::set_http_2_tls(bool on)
     return set_opt(*_impl, CURLOPT_HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
 }
 
+Result<void> Request::set_use_ssl(UseSsl level)
+{
+    long value = CURLUSESSL_NONE;
+    if (level == UseSsl::Try)
+        value = CURLUSESSL_TRY;
+    else if (level == UseSsl::Control)
+        value = CURLUSESSL_CONTROL;
+    else if (level == UseSsl::All)
+        value = CURLUSESSL_ALL;
+    return set_opt(*_impl, CURLOPT_USE_SSL, value);
+}
+
+Result<void> Request::set_mail_from(const std::string & address)
+{
+    if (str::has_line_break(address))
+        return err(invalid_argument, "line break in the mail sender");
+    _impl->mail_from = address;
+    return set_opt(*_impl, CURLOPT_MAIL_FROM, _impl->mail_from.c_str());
+}
+
+Result<void> Request::set_mail_rcpt(const std::vector<std::string> & addresses)
+{
+    std::unique_ptr<curl_slist, SlistFree> list;
+    for (const std::string & address : addresses)
+    {
+        if (str::has_line_break(address))
+            return err(invalid_argument, "line break in a mail recipient");
+        curl_slist *appended = curl_slist_append(list.get(), address.c_str());
+        if (appended == nullptr)
+            return err(out_of_memory, "could not build the mail recipient list");
+        (void)list.release();
+        list.reset(appended);
+    }
+    auto rcpt_set = set_opt(*_impl, CURLOPT_MAIL_RCPT, list.get());
+    SIHD_UNEXPECTED_RETURN(rcpt_set);
+    _impl->mail_rcpt_list = std::move(list);
+    return {};
+}
+
 Result<void> Request::set_cookie_engine()
 {
     _impl->cookies_file = "";
@@ -676,6 +718,7 @@ void Request::reset()
     curl_easy_reset(_impl->curl);
     _impl->header_list.reset();
     _impl->resolve_list.reset();
+    _impl->mail_rcpt_list.reset();
     if (_impl->mime != nullptr)
     {
         curl_mime_free(_impl->mime);

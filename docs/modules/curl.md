@@ -21,6 +21,8 @@ Thin wrapper over libcurl for single transfers: URL and option setting, request 
 - `Request::set_userpass`, `set_auth` (`Auth::Basic`, `Auth::Digest`, `Auth::Any`).
 - `Request::set_proxy` (`Proxy::Http`, `Proxy::Socks4`, `Proxy::Socks5`), `clear_proxy`, `set_proxy_auth`. An empty proxy URL disables the environment proxy.
 - `Request::set_http_get`, `set_http_post`, `set_nobody`, `set_custom_request` (arbitrary method).
+- `Request::set_use_ssl` (`UseSsl::None`, `Try`, `Control`, `All`): TLS demanded from a protocol that upgrades with STARTTLS. A server that cannot upgrade fails `perform()` with `not_supported` under `Control` or `All`.
+- `Request::set_mail_from`, `set_mail_rcpt`: SMTP envelope, bare addresses (curl adds the angle brackets). A line break or NUL byte is `invalid_argument`.
 - `XferProgress`: download and upload totals and current counters in bytes, passed to `set_progress_callback`.
 
 ### Bodies and callbacks
