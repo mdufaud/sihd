@@ -6,6 +6,7 @@
 
 #include <sihd/imgui/ImguiRunner.hpp>
 #include <sihd/util/Logger.hpp>
+#include <sihd/util/build.hpp>
 
 namespace test
 {
@@ -51,6 +52,12 @@ class TestImguiRunner: public ::testing::Test
         TestImguiRunner() { LoggerManager::stream(); }
 
         virtual ~TestImguiRunner() { LoggerManager::clear_loggers(); }
+
+        void SetUp() override
+        {
+            if constexpr (build::is_emscripten)
+                GTEST_SKIP() << "the browser runs the frames after run() unwinds the stack";
+        }
 
         void setup_gui()
         {
