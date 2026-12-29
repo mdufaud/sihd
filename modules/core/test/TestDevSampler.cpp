@@ -10,6 +10,7 @@
 #include <sihd/util/Array.hpp>
 #include <sihd/util/Handler.hpp>
 #include <sihd/util/Logger.hpp>
+#include <sihd/util/Waitable.hpp>
 #include <sihd/util/ansi.hpp>
 
 namespace test
@@ -202,13 +203,23 @@ TEST_F(TestDevSampler, test_devsampler_handles_writes_during_start)
     const bool start = core.start();
     started = true;
     writer.join();
-    ChannelWaiter out0_waiter(out0);
+    // a tick still sampling the writer's values notifies out0 too: wait for the last value itself
+    Waitable sampled;
+    bool last_value_sampled = false;
+    Handler<Channel *> last_value_watcher([&sampled, &last_value_sampled](Channel *channel) {
+        if (channel->read<int>(0) != -1)
+            return;
+        auto lock = sampled.guard();
+        last_value_sampled = true;
+        sampled.notify_all();
+    });
+    out0->add_observer(&last_value_watcher);
     in0->write<int>(0, -1);
 
     EXPECT_TRUE(start);
-    EXPECT_TRUE(out0_waiter.prev_wait_for(Duration(time::sec(1))));
-    EXPECT_EQ(out0->read<int>(0), -1);
+    EXPECT_TRUE(sampled.wait_for(Duration(time::sec(1)), [&last_value_sampled] { return last_value_sampled; }));
     ASSERT_TRUE(core.stop());
+    out0->remove_observer(&last_value_watcher);
 }
 
 } // namespace test
